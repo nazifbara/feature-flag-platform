@@ -1424,3 +1424,33 @@ func TestDeleteEnvReportsErrors(t *testing.T) {
 		}
 	})
 }
+
+// Flag creation needs at least one environment, so the count must follow
+// environments being created and deleted, starting from none.
+func TestCountEnvs(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	count := func() int64 {
+		t.Helper()
+		n, err := store.Queries.CountEnvs(ctx)
+		if err != nil {
+			t.Fatalf("CountEnvs(): %v", err)
+		}
+		return n
+	}
+
+	if n := count(); n != 0 {
+		t.Fatalf("CountEnvs() = %d with no environments, want 0", n)
+	}
+	production := mustCreateEnv(t, store, "production")
+	mustCreateEnv(t, store, "staging")
+	if n := count(); n != 2 {
+		t.Fatalf("CountEnvs() = %d after creating 2 environments, want 2", n)
+	}
+	if _, err := store.DeleteEnv(ctx, production.ID); err != nil {
+		t.Fatalf("DeleteEnv(): %v", err)
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("CountEnvs() = %d after deleting one of 2 environments, want 1", n)
+	}
+}

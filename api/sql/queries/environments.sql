@@ -19,6 +19,11 @@ RETURNING *;
 SELECT * FROM environments
 WHERE id = $1;
 
+-- name: CountEnvs :one
+-- Gives the number of environments. Under the matrix lock, no environment can
+-- be created or deleted until the transaction ends, so the count holds.
+SELECT count(*) FROM environments;
+
 -- name: ListEnvs :many
 -- Oldest first, ordered by created_at then id, starting after the environment
 -- created at created_at with id, or at the first one for a NULL created_at, and
