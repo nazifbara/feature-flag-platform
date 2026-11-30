@@ -47,7 +47,11 @@ func (s *Service) Create(ctx context.Context, req *flagv1.CreateRequest) (*flagv
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
 	}
-	storedFlag, err := s.store.CreateFlag(ctx, req.Key, actor)
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	storedFlag, err := s.store.CreateFlag(ctx, req.Key, requestID, actor)
 	if err != nil {
 		return nil, err
 	}

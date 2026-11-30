@@ -85,12 +85,9 @@ func GetRequestID(ctx context.Context) (uuid.UUID, error) {
 }
 
 // NewRequestIDInterceptor gives every call a request ID and puts it in the
-// call's context, for GetRequestID, and in the call's actor, for the audit log.
-// The ID is the client's X-Request-Id header in the standard UUID form,
-// replaced with a new version 7 UUID, which sorts by creation time, when it's
-// missing or isn't a UUID. The actor is the one NewActorInterceptor put in the
-// context, so that interceptor must run first; without one, the call fails as
-// internal without reaching the handler.
+// call's context, for GetRequestID. The ID is the client's X-Request-Id header
+// in the standard UUID form, replaced with a new version 7 UUID, which sorts by
+// creation time, when it's missing or isn't a UUID.
 func NewRequestIDInterceptor() connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
@@ -99,11 +96,6 @@ func NewRequestIDInterceptor() connect.ServerInterceptor {
 			id = validateRequestID(id)
 			uid := uuid.MustParse(id)
 			ctx = context.WithValue(ctx, requestIDContextKey, uid)
-			actor, err := GetActor(ctx)
-			if err != nil {
-				return connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
-			}
-			actor.RequestID = uid
 			return next(ctx, spec, stream)
 		}
 	}

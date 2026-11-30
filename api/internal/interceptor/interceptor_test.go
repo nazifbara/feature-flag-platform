@@ -79,8 +79,8 @@ func (p idPing) Ping(ctx context.Context, req *pingv1.PingRequest) (*pingv1.Ping
 }
 
 // serve sends a ping with header to handler through a real server with the
-// logging interceptor, behind the actor and request ID ones as in cmd/admin
-// when withRequestID is set, and returns what callWithHeader does.
+// logging interceptor, behind the request ID one as in cmd/admin when
+// withRequestID is set, and returns what callWithHeader does.
 func serve(t *testing.T, handler pingv1connect.PingServiceHandler, header http.Header, withRequestID bool) (status int, body string, logs []map[string]any, errs []any, resHeader http.Header) {
 	t.Helper()
 	var logged bytes.Buffer
@@ -88,7 +88,7 @@ func serve(t *testing.T, handler pingv1connect.PingServiceHandler, header http.H
 
 	var server *connect.Server
 	if withRequestID {
-		server = connect.NewServer(NewActorInterceptor(), NewRequestIDInterceptor(), NewLoggingInterceptor(logger))
+		server = connect.NewServer(NewRequestIDInterceptor(), NewLoggingInterceptor(logger))
 	} else {
 		server = connect.NewServer(NewLoggingInterceptor(logger))
 	}
@@ -687,102 +687,18 @@ func TestActorInterceptorMakesUpIDPerCall(t *testing.T) {
 	}
 }
 
-// requestIDPing answers every call, keeping what GetActor and GetRequestID
-// give in its context.
-type requestIDPing struct {
-	called *bool
-	actor  **store.Actor
-	id     *uuid.UUID
-}
-
-func (p requestIDPing) Ping(ctx context.Context, req *pingv1.PingRequest) (*pingv1.PingResponse, error) {
-	*p.called = true
-	*p.actor, _ = GetActor(ctx)
-	*p.id, _ = GetRequestID(ctx)
-	return &pingv1.PingResponse{Message: req.Message}, nil
-}
-
-// The audit log records the request each change was made in, so the actor
-// must carry the call's request ID: the client's, or the one made up for it.
-func TestRequestIDInterceptorPutsIDInActor(t *testing.T) {
-	const clientID = "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
-	for name, header := range map[string]http.Header{
-		"client's ID": {"X-Request-Id": {clientID}},
-		"no ID":       nil,
-		"invalid ID":  {"X-Request-Id": {"req-123"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var called bool
-			var actor *store.Actor
-			var id uuid.UUID
-			status, body := serveWith(t, requestIDPing{&called, &actor, &id}, header,
-				NewActorInterceptor(), NewRequestIDInterceptor())
-			if status != http.StatusOK || !called {
-				t.Fatalf("status = %d, handler called = %v, want %d and called: %s", status, called, http.StatusOK, body)
-			}
-			if actor == nil {
-				t.Fatal("GetActor() in the handler = nil, want an actor")
-			}
-			if id == uuid.Nil() {
-				t.Fatal("GetRequestID() in the handler = the nil UUID, want the call's ID")
-			}
-			if actor.RequestID != id {
-				t.Errorf("actor's request ID = %s, want the call's %s", actor.RequestID, id)
-			}
-			if header != nil && header.Get("X-Request-Id") == clientID && id.String() != clientID {
-				t.Errorf("call's request ID = %s, want the client's %s", id, clientID)
-			}
-		})
-	}
-}
-
-// Calls don't share an actor, so one call's request ID never lands in
-// another's.
-func TestRequestIDInterceptorKeepsActorsApart(t *testing.T) {
-	var actors []*store.Actor
-	for _, id := range []string{"f81d4fae-7dec-11d0-a765-00a0c91e6bf6", "0b7e7f5e-8a51-4c3e-9d6a-2f1c5b8e4a90"} {
-		var called bool
-		var actor *store.Actor
-		var got uuid.UUID
-		status, body := serveWith(t, requestIDPing{&called, &actor, &got}, http.Header{"X-Request-Id": {id}},
-			NewActorInterceptor(), NewRequestIDInterceptor())
-		if status != http.StatusOK || actor == nil {
-			t.Fatalf("status = %d, actor = %+v, want %d and an actor: %s", status, actor, http.StatusOK, body)
-		}
-		actors = append(actors, actor)
-	}
-	if actors[0] == actors[1] || actors[0].RequestID == actors[1].RequestID {
-		t.Errorf("both calls got request ID %s, want each its own", actors[0].RequestID)
-	}
-}
-
-// A server with the request ID interceptor but not the actor one in front of
-// it is misconfigured, so its calls fail as internal before reaching the
-// handler rather than log changes without a request.
+// The request ID interceptor doesn't need the actor one: calls with no actor
+// to record, such as a ping, still get their ID.
 func TestRequestIDInterceptorWithoutActor(t *testing.T) {
-	for name, interceptors := range map[string][]connect.ServerInterceptor{
-		"no actor interceptor":     {NewRequestIDInterceptor()},
-		"actor interceptor behind": {NewRequestIDInterceptor(), NewActorInterceptor()},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var called bool
-			var actor *store.Actor
-			var id uuid.UUID
-			status, body := serveWith(t, requestIDPing{&called, &actor, &id}, nil, interceptors...)
-			if called {
-				t.Errorf("the handler was called, want the call stopped before it")
-			}
-			if status != http.StatusInternalServerError {
-				t.Errorf("status = %d, want %d: %s", status, http.StatusInternalServerError, body)
-			}
-			var res struct{ Code string }
-			if err := json.Unmarshal([]byte(body), &res); err != nil {
-				t.Fatalf("decoding response %q: %v", body, err)
-			}
-			if res.Code != connect.CodeInternal.String() {
-				t.Errorf("code = %q, want %q", res.Code, connect.CodeInternal.String())
-			}
-		})
+	var called bool
+	var id uuid.UUID
+	var idErr error
+	status, body := serveWith(t, idPing{&called, &id, &idErr}, nil, NewRequestIDInterceptor())
+	if status != http.StatusOK || !called {
+		t.Fatalf("status = %d, handler called = %v, want %d and called: %s", status, called, http.StatusOK, body)
+	}
+	if idErr != nil {
+		t.Fatalf("GetRequestID() in the handler: %v", idErr)
 	}
 }
 
@@ -802,7 +718,7 @@ func TestGetActorWithoutOne(t *testing.T) {
 // even under the same name, isn't taken for it.
 func TestGetActorIgnoresOtherKeys(t *testing.T) {
 	type otherKey string
-	want := &store.Actor{Type: "user", ID: uuid.New(), RequestID: uuid.NewV7()}
+	want := &store.Actor{Type: "user", ID: uuid.New()}
 	for name, ctx := range map[string]context.Context{
 		"string key":        context.WithValue(context.Background(), "actor", want),
 		"other package key": context.WithValue(context.Background(), otherKey("actor"), want),
