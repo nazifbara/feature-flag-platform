@@ -33,6 +33,9 @@ import (
 // TestMain runs the tests while holding testutil.DBLock.
 func TestMain(m *testing.M) { testutil.Main(m) }
 
+// testActor is who the tests set flags up as, where who doesn't matter.
+var testActor = &store.Actor{Type: "user", ID: uuid.New(), RequestID: uuid.NewV7()}
+
 // newStore opens a store at dbURL.
 func newStore(t *testing.T, dbURL string) *store.Store {
 	t.Helper()
@@ -75,7 +78,7 @@ func mustSetUp(t *testing.T, st *store.Store, key, name string) fixture {
 	if err != nil {
 		t.Fatalf("CreateEnv(%q): %v", name, err)
 	}
-	flag, err := st.CreateFlag(ctx, key)
+	flag, err := st.CreateFlag(ctx, key, testActor)
 	if err != nil {
 		t.Fatalf("CreateFlag(%q): %v", key, err)
 	}

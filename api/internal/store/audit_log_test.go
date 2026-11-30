@@ -1,13 +1,19 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+	"uuid"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/lib/pq"
+	"github.com/nazifbara/feature-flag-platform/api/internal/database"
 	"github.com/nazifbara/feature-flag-platform/api/internal/testutil"
 )
 
@@ -159,4 +165,184 @@ func TestAuditLogsTableRejectsUnknownActorsAndActions(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		wantCheckViolation(t, store, insertAuditLog(store, "user", "flag-renamed", []string{"flag_id", "flag_key"}), "audit_logs_action_check")
 	})
+}
+
+// auditEntry is what an audit log entry says, apart from its id.
+type auditEntry struct {
+	ActorType       string
+	ActorID         uuid.UUID
+	RequestID       uuid.UUID
+	EnvironmentID   *uuid.UUID
+	EnvironmentName sql.NullString
+	FlagID          *uuid.UUID
+	FlagKey         sql.NullString
+	NewEnabled      sql.NullBool
+	NewFallthrough  sql.NullFloat64
+	Action          string
+	CreatedAt       time.Time
+}
+
+// storedAuditEntries reads every audit log entry straight from the table,
+// ordered by environment name, those without one first, then action.
+func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
+	t.Helper()
+	rows, err := store.db.Query(`
+		SELECT actor_type, actor_id, request_id, environment_id, environment_name, flag_id, flag_key,
+		  setting_new_enabled, setting_new_fallthrough, action, created_at
+		FROM audit_logs ORDER BY environment_name NULLS FIRST, action`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var entries []auditEntry
+	for rows.Next() {
+		var e auditEntry
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.EnvironmentName, &e.FlagID, &e.FlagKey,
+			&e.NewEnabled, &e.NewFallthrough, &e.Action, &e.CreatedAt); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	return entries
+}
+
+// flagCreation is a flag created in production and staging next to another
+// flag, with its staging setting changed from the default, and the actor and
+// request to log its creation as made by.
+type flagCreation struct {
+	production, staging database.Environment
+	flag                database.Flag
+	actorID, requestID  uuid.UUID
+}
+
+// setUpFlagCreation sets up a flagCreation with a new actor and request, and
+// empties the audit log CreateFlag wrote to, so tests see only what the query
+// they call logs.
+func setUpFlagCreation(t *testing.T, store *Store) flagCreation {
+	t.Helper()
+	c := flagCreation{
+		production: mustCreateEnv(t, store, "production"),
+		staging:    mustCreateEnv(t, store, "staging"),
+		actorID:    uuid.New(),
+		requestID:  uuid.NewV7(),
+	}
+	mustCreateFlag(t, store, "old-checkout")
+	c.flag = mustCreateFlag(t, store, "new-checkout")
+	if _, err := store.db.Exec("UPDATE flag_settings SET enabled = true, fallthrough = 0.25 WHERE id = $1",
+		mustSettingID(t, store, c.flag.ID, c.staging.ID)); err != nil {
+		t.Fatalf("changing the staging setting: %v", err)
+	}
+	if _, err := store.db.Exec("DELETE FROM audit_logs"); err != nil {
+		t.Fatalf("emptying the audit log: %v", err)
+	}
+	return c
+}
+
+// rejectNewAuditLogs makes writing to the audit log fail until the test ends.
+func rejectNewAuditLogs(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.db.Exec("ALTER TABLE audit_logs ADD CONSTRAINT reject_new CHECK (false) NOT VALID"); err != nil {
+		t.Fatalf("adding the constraint: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := store.db.Exec("ALTER TABLE audit_logs DROP CONSTRAINT reject_new"); err != nil {
+			t.Errorf("dropping the constraint: %v", err)
+		}
+	})
+}
+
+// entry is the entry c's creation logs for action, in env or in none when env
+// is nil, with the setting values given, stamped createdAt.
+func (c flagCreation) entry(env *database.Environment, action string, enabled sql.NullBool, fall sql.NullFloat64, createdAt time.Time) auditEntry {
+	e := auditEntry{
+		ActorType: "user", ActorID: c.actorID, RequestID: c.requestID,
+		FlagID: &c.flag.ID, FlagKey: sql.NullString{String: c.flag.Key, Valid: true},
+		NewEnabled: enabled, NewFallthrough: fall,
+		Action: action, CreatedAt: createdAt,
+	}
+	if env != nil {
+		e.EnvironmentID = &env.ID
+		e.EnvironmentName = sql.NullString{String: env.Name, Valid: true}
+	}
+	return e
+}
+
+// A flag's creation is logged once, in no environment, as made by the actor
+// in the request, whatever environments there are. Its settings have entries
+// of their own, and other flags have nothing logged.
+func TestAuditLogFlagCreated(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	logCreation := func(c flagCreation) []auditEntry {
+		t.Helper()
+		err := store.Queries.AuditLogFlagCreated(ctx, database.AuditLogFlagCreatedParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, FlagID: c.flag.ID,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogFlagCreated(): %v", err)
+		}
+		got := storedAuditEntries(t, store)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		return got
+	}
+
+	t.Run("with environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpFlagCreation(t, store)
+		got := logCreation(c)
+		want := []auditEntry{c.entry(nil, "flag-created", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	// The flag is inserted directly: the store won't create one without an
+	// environment, but its creation must be loggable regardless.
+	t.Run("without environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag, err := store.Queries.CreateFlag(ctx, database.CreateFlagParams{Key: "new-checkout", Salt: "salt"})
+		if err != nil {
+			t.Fatalf("inserting the flag: %v", err)
+		}
+		c := flagCreation{flag: flag, actorID: uuid.New(), requestID: uuid.NewV7()}
+		got := logCreation(c)
+		want := []auditEntry{c.entry(nil, "flag-created", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// Each setting a new flag starts with is logged in its environment, as created
+// by the actor in the request, with the values it has, not the defaults, and
+// with nothing about other flags' settings.
+func TestAuditLogSettingsCreatedForFlag(t *testing.T) {
+	store := newTestStore(t)
+	c := setUpFlagCreation(t, store)
+
+	err := store.Queries.AuditLogSettingsCreatedForFlag(context.Background(), database.AuditLogSettingsCreatedForFlagParams{
+		ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, FlagID: c.flag.ID,
+	})
+	if err != nil {
+		t.Fatalf("AuditLogSettingsCreatedForFlag(): %v", err)
+	}
+
+	got := storedAuditEntries(t, store)
+	if len(got) == 0 {
+		t.Fatalf("no audit log entries, want 2")
+	}
+	// One clock reading for the whole flag.
+	createdAt := got[0].CreatedAt
+	want := []auditEntry{
+		c.entry(&c.production, "setting-created", sql.NullBool{Bool: false, Valid: true}, sql.NullFloat64{Float64: 0, Valid: true}, createdAt),
+		c.entry(&c.staging, "setting-created", sql.NullBool{Bool: true, Valid: true}, sql.NullFloat64{Float64: 0.25, Valid: true}, createdAt),
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
 }

@@ -7,14 +7,19 @@ import (
 	"uuid"
 
 	connect "connectrpc.com/connect/v2"
+	"github.com/nazifbara/feature-flag-platform/api/internal/store"
 )
 
 // contextKey keeps the package's context keys apart from other packages'.
 type contextKey string
 
 // requestIDContextKey is the context key NewRequestIDInterceptor stores the
-// call's request ID under, as a uuid.UUID.
-const requestIDContextKey contextKey = "request-id"
+// call's request ID under, as a uuid.UUID, and actorContextKey the one
+// NewActorInterceptor stores the call's actor under.
+const (
+	requestIDContextKey contextKey = "request-id"
+	actorContextKey     contextKey = "actor"
+)
 
 // validateRequestID returns id, the client's X-Request-Id header, in the
 // standard UUID form when it parses as one, or a new version 7 UUID when it's
@@ -31,6 +36,44 @@ func validateRequestID(id string) string {
 	return parsedID.String()
 }
 
+// GetActor returns the actor NewActorInterceptor put in ctx, or an error when
+// ctx doesn't come from a call it handled.
+func GetActor(ctx context.Context) (*store.Actor, error) {
+	if actor, ok := ctx.Value(actorContextKey).(*store.Actor); ok {
+		return actor, nil
+	}
+	return nil, errors.New("actor not set")
+}
+
+// NewActorInterceptor puts the call's actor in its context, for GetActor: the
+// one the client's X-Actor-Id and X-Actor-Type headers name, with the ID in the
+// standard UUID form. The ID is replaced with a new random one when it's
+// missing, the nil UUID or not a UUID, and the type is "user" when missing.
+func NewActorInterceptor() connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			info, _ := connect.CallInfoForServerContext(ctx)
+			actorID := info.RequestHeader().Get("X-Actor-Id")
+			actorType := info.RequestHeader().Get("X-Actor-Type")
+			actorUUID, _ := uuid.Parse(actorID)
+			if actorUUID == uuid.Nil() {
+				actorID = uuid.New().String()
+			} else {
+				actorID = actorUUID.String()
+			}
+			if actorType == "" {
+				actorType = "user"
+			}
+			actor := &store.Actor{
+				ID:   uuid.MustParse(actorID),
+				Type: actorType,
+			}
+			ctx = context.WithValue(ctx, actorContextKey, actor)
+			return next(ctx, spec, stream)
+		}
+	}
+}
+
 // GetRequestID returns the request ID NewRequestIDInterceptor put in ctx, or
 // an error when ctx doesn't come from a call it handled.
 func GetRequestID(ctx context.Context) (uuid.UUID, error) {
@@ -42,16 +85,25 @@ func GetRequestID(ctx context.Context) (uuid.UUID, error) {
 }
 
 // NewRequestIDInterceptor gives every call a request ID and puts it in the
-// call's context, for GetRequestID. The ID is the client's X-Request-Id header
-// in the standard UUID form, replaced with a new version 7 UUID, which sorts by
-// creation time, when it's missing or isn't a UUID.
+// call's context, for GetRequestID, and in the call's actor, for the audit log.
+// The ID is the client's X-Request-Id header in the standard UUID form,
+// replaced with a new version 7 UUID, which sorts by creation time, when it's
+// missing or isn't a UUID. The actor is the one NewActorInterceptor put in the
+// context, so that interceptor must run first; without one, the call fails as
+// internal without reaching the handler.
 func NewRequestIDInterceptor() connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
 			info, _ := connect.CallInfoForServerContext(ctx)
 			id := info.RequestHeader().Get("X-Request-Id")
 			id = validateRequestID(id)
-			ctx = context.WithValue(ctx, requestIDContextKey, uuid.MustParse(id))
+			uid := uuid.MustParse(id)
+			ctx = context.WithValue(ctx, requestIDContextKey, uid)
+			actor, err := GetActor(ctx)
+			if err != nil {
+				return connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+			}
+			actor.RequestID = uid
 			return next(ctx, spec, stream)
 		}
 	}

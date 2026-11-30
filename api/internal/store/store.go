@@ -5,9 +5,17 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"uuid"
 
 	"github.com/nazifbara/feature-flag-platform/api/internal/database"
 )
+
+// Actor is who makes a change, and in which request, for the audit log.
+type Actor struct {
+	Type      string
+	ID        uuid.UUID
+	RequestID uuid.UUID
+}
 
 type Store struct {
 	*database.Queries
