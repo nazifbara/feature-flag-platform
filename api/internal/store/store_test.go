@@ -15,8 +15,12 @@ import (
 // TestMain runs the tests while holding testutil.DBLock.
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-// testActor is who the tests change things as, where who doesn't matter.
-var testActor = &Actor{Type: "user", ID: uuid.New(), RequestID: uuid.NewV7()}
+// testActor and testRequestID are who the tests change things as and in
+// which request, where that doesn't matter.
+var (
+	testActor     = &Actor{Type: "user", ID: uuid.New()}
+	testRequestID = uuid.NewV7()
+)
 
 // envCount gives the number of committed environments.
 func envCount(t *testing.T, store *Store) int {

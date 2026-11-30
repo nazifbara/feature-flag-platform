@@ -27,8 +27,12 @@ import (
 // TestMain runs the tests while holding testutil.DBLock.
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-// testActor is who the tests set flags up as, where who doesn't matter.
-var testActor = &store.Actor{Type: "user", ID: uuid.New(), RequestID: uuid.NewV7()}
+// testActor and testRequestID are who the tests set flags up as and in which
+// request, where that doesn't matter.
+var (
+	testActor     = &store.Actor{Type: "user", ID: uuid.New()}
+	testRequestID = uuid.NewV7()
+)
 
 // newStore opens a store at dbURL.
 func newStore(t *testing.T, dbURL string) *store.Store {
@@ -178,7 +182,7 @@ func TestCreate(t *testing.T) {
 		testutil.ResetDB(t, db)
 		var want []settingRow
 		for _, key := range []string{"new-checkout", "dark-mode"} {
-			f, err := st.CreateFlag(ctx, key, testActor)
+			f, err := st.CreateFlag(ctx, key, testRequestID, testActor)
 			if err != nil {
 				t.Fatalf("CreateFlag(%q): %v", key, err)
 			}
@@ -198,7 +202,7 @@ func TestCreate(t *testing.T) {
 		testutil.ResetDB(t, db)
 		staging := mustCreate(t, client, "staging")
 		for _, key := range []string{"new-checkout", "dark-mode"} {
-			if _, err := st.CreateFlag(ctx, key, testActor); err != nil {
+			if _, err := st.CreateFlag(ctx, key, testRequestID, testActor); err != nil {
 				t.Fatalf("CreateFlag(%q): %v", key, err)
 			}
 		}
@@ -258,7 +262,7 @@ func TestCreate(t *testing.T) {
 	for name, tc := range rejected {
 		t.Run("rejects "+name, func(t *testing.T) {
 			testutil.ResetDB(t, db)
-			if _, err := st.CreateFlag(ctx, "new-checkout", testActor); err != nil {
+			if _, err := st.CreateFlag(ctx, "new-checkout", testRequestID, testActor); err != nil {
 				t.Fatalf("CreateFlag(): %v", err)
 			}
 			_, err := client.Create(ctx, &environmentv1.CreateRequest{Name: tc.name})
@@ -299,7 +303,7 @@ func TestCreate(t *testing.T) {
 	// environment.
 	t.Run("rejects a name already taken", func(t *testing.T) {
 		testutil.ResetDB(t, db)
-		if _, err := st.CreateFlag(ctx, "new-checkout", testActor); err != nil {
+		if _, err := st.CreateFlag(ctx, "new-checkout", testRequestID, testActor); err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
 		mustCreate(t, client, "production")
@@ -356,7 +360,7 @@ func TestGet(t *testing.T) {
 		testutil.ResetDB(t, db)
 		created := mustCreate(t, client, "production")
 		for _, key := range []string{"new-checkout", "dark-mode"} {
-			if _, err := st.CreateFlag(ctx, key, testActor); err != nil {
+			if _, err := st.CreateFlag(ctx, key, testRequestID, testActor); err != nil {
 				t.Fatalf("CreateFlag(%q): %v", key, err)
 			}
 		}
@@ -526,7 +530,7 @@ func TestUpdate(t *testing.T) {
 	t.Run("leaves the version, settings and change logs alone", func(t *testing.T) {
 		testutil.ResetDB(t, db)
 		created := mustCreate(t, client, "staging")
-		if _, err := st.CreateFlag(ctx, "new-checkout", testActor); err != nil {
+		if _, err := st.CreateFlag(ctx, "new-checkout", testRequestID, testActor); err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
 		before := readEnv(t, db, created.Id)
@@ -681,7 +685,7 @@ func TestDelete(t *testing.T) {
 	t.Run("removes the environment and its settings", func(t *testing.T) {
 		testutil.ResetDB(t, db)
 		created := mustCreate(t, client, "production")
-		if _, err := st.CreateFlag(ctx, "new-checkout", testActor); err != nil {
+		if _, err := st.CreateFlag(ctx, "new-checkout", testRequestID, testActor); err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
 		mustDelete(t, client, created.Id)
@@ -699,7 +703,7 @@ func TestDelete(t *testing.T) {
 	t.Run("logs the deletion at the next version", func(t *testing.T) {
 		testutil.ResetDB(t, db)
 		created := mustCreate(t, client, "production")
-		if _, err := st.CreateFlag(ctx, "new-checkout", testActor); err != nil {
+		if _, err := st.CreateFlag(ctx, "new-checkout", testRequestID, testActor); err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
 		deleted := mustDelete(t, client, created.Id)
@@ -865,7 +869,7 @@ func TestList(t *testing.T) {
 	t.Run("returns current versions", func(t *testing.T) {
 		testutil.ResetDB(t, db)
 		created := mustCreate(t, client, "production")
-		if _, err := st.CreateFlag(ctx, "new-checkout", testActor); err != nil {
+		if _, err := st.CreateFlag(ctx, "new-checkout", testRequestID, testActor); err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
 		wantEnvs(t, mustList(t, client), []*environmentv1.Environment{mustGet(t, client, created.Id)})

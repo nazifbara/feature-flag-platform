@@ -10,11 +10,10 @@ import (
 	"github.com/nazifbara/feature-flag-platform/api/internal/database"
 )
 
-// Actor is who makes a change, and in which request, for the audit log.
+// Actor is who makes a change, for the audit log.
 type Actor struct {
-	Type      string
-	ID        uuid.UUID
-	RequestID uuid.UUID
+	Type string
+	ID   uuid.UUID
 }
 
 type Store struct {

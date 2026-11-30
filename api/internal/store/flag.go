@@ -55,8 +55,9 @@ func normalizeFlagKey(action, key string) (string, error) {
 // CreateFlag adds a flag, with its key normalized by normalizeFlagKey and a salt
 // of its own, and a disabled setting in every existing environment, whose
 // versions it bumps and whose change logs record it, in one transaction. The
-// audit log records the flag and each of its settings as created by actor.
-func (s *Store) CreateFlag(ctx context.Context, key string, actor *Actor) (database.Flag, error) {
+// audit log records the flag and each of its settings as created by actor in
+// the request requestID.
+func (s *Store) CreateFlag(ctx context.Context, key string, requestID uuid.UUID, actor *Actor) (database.Flag, error) {
 	key, err := normalizeFlagKey("create", key)
 	if err != nil {
 		return database.Flag{}, err
@@ -84,7 +85,7 @@ func (s *Store) CreateFlag(ctx context.Context, key string, actor *Actor) (datab
 		err = q.AuditLogFlagCreated(ctx, database.AuditLogFlagCreatedParams{
 			ActorType: actor.Type,
 			ActorID:   actor.ID,
-			RequestID: actor.RequestID,
+			RequestID: requestID,
 			FlagID:    f.ID,
 		})
 		if err != nil {
@@ -94,7 +95,7 @@ func (s *Store) CreateFlag(ctx context.Context, key string, actor *Actor) (datab
 		err = q.AuditLogSettingsCreatedForFlag(ctx, database.AuditLogSettingsCreatedForFlagParams{
 			ActorType: actor.Type,
 			ActorID:   actor.ID,
-			RequestID: actor.RequestID,
+			RequestID: requestID,
 			FlagID:    f.ID,
 		})
 		if err != nil {

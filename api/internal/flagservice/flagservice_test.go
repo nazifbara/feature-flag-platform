@@ -33,15 +33,22 @@ func TestMain(m *testing.M) { testutil.Main(m) }
 // front of it in the server's order, and returns a client for it.
 func newClient(t *testing.T, dbURL string) flagv1connect.FlagServiceClient {
 	t.Helper()
-	st, err := store.New(dbURL)
-	if err != nil {
-		t.Fatalf("store.New(): %v", err)
-	}
-	server := connect.NewServer(
+	return newClientWith(t, dbURL,
 		interceptor.NewActorInterceptor(),
 		interceptor.NewRequestIDInterceptor(),
 		validate.NewServerInterceptor(),
 	)
+}
+
+// newClientWith is newClient with interceptors in front of the Service
+// instead of the server's.
+func newClientWith(t *testing.T, dbURL string, interceptors ...connect.ServerInterceptor) flagv1connect.FlagServiceClient {
+	t.Helper()
+	st, err := store.New(dbURL)
+	if err != nil {
+		t.Fatalf("store.New(): %v", err)
+	}
+	server := connect.NewServer(interceptors...)
 	flagv1connect.RegisterFlagServiceHandler(server, New(st))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server)
@@ -285,6 +292,27 @@ func TestCreateLogsAudit(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Create needs the call's actor and request ID to log the flag, so a server
+// missing either interceptor is misconfigured: the call fails as internal and
+// creates nothing rather than create a flag nobody is on record for.
+func TestCreateWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			client := newClientWith(t, os.Getenv("TEST_DB_URL"), i, validate.NewServerInterceptor())
+			_, err := client.Create(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagv1.CreateRequest{Key: "new-checkout"})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			if n := flagCount(t, db); n != 0 {
+				t.Errorf("%d flags after a failed create, want 0", n)
+			}
+		})
 	}
 }
 
