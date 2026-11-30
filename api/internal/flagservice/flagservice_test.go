@@ -16,6 +16,8 @@ import (
 	connect "connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/validate"
+	"github.com/google/go-cmp/cmp"
+	"github.com/nazifbara/feature-flag-platform/api/internal/interceptor"
 	"github.com/nazifbara/feature-flag-platform/api/internal/store"
 	"github.com/nazifbara/feature-flag-platform/api/internal/testutil"
 	flagv1 "github.com/nazifbara/feature-flag-platform/gen/go/ffp/flag/v1"
@@ -27,15 +29,19 @@ import (
 func TestMain(m *testing.M) { testutil.Main(m) }
 
 // newClient serves a Service backed by the store at dbURL through a real
-// connect server, with the validation interceptor the server runs, and returns
-// a client for it.
+// connect server, with the actor, request ID and validation interceptors in
+// front of it in the server's order, and returns a client for it.
 func newClient(t *testing.T, dbURL string) flagv1connect.FlagServiceClient {
 	t.Helper()
 	st, err := store.New(dbURL)
 	if err != nil {
 		t.Fatalf("store.New(): %v", err)
 	}
-	server := connect.NewServer(validate.NewServerInterceptor())
+	server := connect.NewServer(
+		interceptor.NewActorInterceptor(),
+		interceptor.NewRequestIDInterceptor(),
+		validate.NewServerInterceptor(),
+	)
 	flagv1connect.RegisterFlagServiceHandler(server, New(st))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server)
@@ -56,11 +62,22 @@ func flagCount(t *testing.T, db *sql.DB) int {
 	return n
 }
 
-// mustCreate creates a flag with key and returns the response's flag, failing
-// the test if the call fails or the response carries no flag.
+// asActor gives ctx with headers naming the user actorID as making the call,
+// in the request requestID.
+func asActor(ctx context.Context, actorID, requestID uuid.UUID) context.Context {
+	ctx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set("X-Actor-Id", actorID.String())
+	info.RequestHeader().Set("X-Actor-Type", "user")
+	info.RequestHeader().Set("X-Request-Id", requestID.String())
+	return ctx
+}
+
+// mustCreate creates a flag with key as a user and returns the response's
+// flag, failing the test if the call fails or the response carries no flag.
 func mustCreate(t *testing.T, client flagv1connect.FlagServiceClient, key string) *flagv1.Flag {
 	t.Helper()
-	res, err := client.Create(context.Background(), &flagv1.CreateRequest{Key: key})
+	ctx := asActor(context.Background(), uuid.New(), uuid.NewV7())
+	res, err := client.Create(ctx, &flagv1.CreateRequest{Key: key})
 	if err != nil {
 		t.Fatalf("Create(%q): %v", key, err)
 	}
@@ -217,6 +234,58 @@ func TestCreate(t *testing.T) {
 		_, err := unreachable.Create(ctx, &flagv1.CreateRequest{Key: "new-checkout"})
 		testutil.WantCode(t, err, connect.CodeInternal, "can't create the flag")
 	})
+}
+
+// Create logs who created the flag and in which call: the actor and request
+// the client named in its headers, for the flag and for each setting it
+// starts with.
+func TestCreateLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st, err := store.New(os.Getenv("TEST_DB_URL"))
+	if err != nil {
+		t.Fatalf("store.New(): %v", err)
+	}
+	client := newClient(t, os.Getenv("TEST_DB_URL"))
+	testutil.ResetDB(t, db)
+	if _, err := st.CreateEnv(context.Background(), "production"); err != nil {
+		t.Fatalf("CreateEnv(): %v", err)
+	}
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	res, err := client.Create(asActor(context.Background(), actorID, requestID), &flagv1.CreateRequest{Key: "new-checkout"})
+	if err != nil {
+		t.Fatalf("Create(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, FlagID, Action string
+		EnvironmentName                               sql.NullString
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, flag_id, action, environment_name
+		FROM audit_logs ORDER BY environment_name NULLS FIRST`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.FlagID, &e.Action, &e.EnvironmentName); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	want := []entry{
+		{"user", actorID.String(), requestID.String(), res.GetFlag().GetId(), "flag-created", sql.NullString{}},
+		{"user", actorID.String(), requestID.String(), res.GetFlag().GetId(), "setting-created", sql.NullString{String: "production", Valid: true}},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
 }
 
 // flagRow is a flag as the flags table holds it.

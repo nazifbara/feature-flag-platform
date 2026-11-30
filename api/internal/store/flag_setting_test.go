@@ -1276,7 +1276,7 @@ func TestCreateFlagCreatesSettings(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		mustCreateEnv(t, store, "production")
 		rejectNewFlagSettings(t, store)
-		got, err := store.CreateFlag(ctx, "new-checkout")
+		got, err := store.CreateFlag(ctx, "new-checkout", testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the flag"))
 		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
 			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
@@ -1400,7 +1400,7 @@ func TestCreateFlagWaitsForCreateEnv(t *testing.T) {
 	var flag database.Flag
 	done := wantWaits(t, func() error {
 		var err error
-		flag, err = store.CreateFlag(ctx, "new-checkout")
+		flag, err = store.CreateFlag(ctx, "new-checkout", testActor)
 		return err
 	})
 	if err := tx.Commit(); err != nil {
@@ -1457,7 +1457,7 @@ func TestCreateFlagAndCreateEnvRacing(t *testing.T) {
 	errs := make(chan error, 2*racers)
 	for i := range racers {
 		go func() {
-			_, err := store.CreateFlag(ctx, fmt.Sprintf("flag-%d", i))
+			_, err := store.CreateFlag(ctx, fmt.Sprintf("flag-%d", i), testActor)
 			errs <- err
 		}()
 		go func() {
@@ -1503,7 +1503,7 @@ func TestCreatesWhileOwnerIsDeleted(t *testing.T) {
 			}
 
 			done := wantWaits(t, func() error {
-				_, err := store.CreateFlag(ctx, "new-checkout")
+				_, err := store.CreateFlag(ctx, "new-checkout", testActor)
 				return err
 			})
 			if err := test.finish(tx); err != nil {
@@ -1638,7 +1638,7 @@ func TestWritesCanceledWhileWaitingForMatrixLock(t *testing.T) {
 			return err
 		}, "can't delete the environment"},
 		"CreateFlag": {func(ctx context.Context, _ fixture) error {
-			_, err := store.CreateFlag(ctx, "dark-mode")
+			_, err := store.CreateFlag(ctx, "dark-mode", testActor)
 			return err
 		}, "can't create the flag"},
 		"UpdateFlag": {func(ctx context.Context, f fixture) error {

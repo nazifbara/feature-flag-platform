@@ -17,6 +17,7 @@ import (
 	connect "connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/google/go-cmp/cmp"
+	"github.com/nazifbara/feature-flag-platform/api/internal/store"
 	pingv1 "github.com/nazifbara/feature-flag-platform/gen/go/ffp/ping/v1"
 	"github.com/nazifbara/feature-flag-platform/gen/go/ffp/ping/v1/pingv1connect"
 )
@@ -78,8 +79,8 @@ func (p idPing) Ping(ctx context.Context, req *pingv1.PingRequest) (*pingv1.Ping
 }
 
 // serve sends a ping with header to handler through a real server with the
-// logging interceptor, behind the request ID one as in cmd/admin when
-// withRequestID is set, and returns what callWithHeader does.
+// logging interceptor, behind the actor and request ID ones as in cmd/admin
+// when withRequestID is set, and returns what callWithHeader does.
 func serve(t *testing.T, handler pingv1connect.PingServiceHandler, header http.Header, withRequestID bool) (status int, body string, logs []map[string]any, errs []any, resHeader http.Header) {
 	t.Helper()
 	var logged bytes.Buffer
@@ -87,7 +88,7 @@ func serve(t *testing.T, handler pingv1connect.PingServiceHandler, header http.H
 
 	var server *connect.Server
 	if withRequestID {
-		server = connect.NewServer(NewRequestIDInterceptor(), NewLoggingInterceptor(logger))
+		server = connect.NewServer(NewActorInterceptor(), NewRequestIDInterceptor(), NewLoggingInterceptor(logger))
 	} else {
 		server = connect.NewServer(NewLoggingInterceptor(logger))
 	}
@@ -543,6 +544,272 @@ func TestGetRequestIDIgnoresOtherKeys(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if id, err := GetRequestID(ctx); err == nil {
 				t.Errorf("GetRequestID() = %s, want an error", id)
+			}
+		})
+	}
+}
+
+// actorPing answers every call, keeping what GetActor gives in its context.
+type actorPing struct {
+	called *bool
+	actor  **store.Actor
+	err    *error
+}
+
+func (p actorPing) Ping(ctx context.Context, req *pingv1.PingRequest) (*pingv1.PingResponse, error) {
+	*p.called = true
+	*p.actor, *p.err = GetActor(ctx)
+	return &pingv1.PingResponse{Message: req.Message}, nil
+}
+
+// serveActor sends a ping with header to handler through a real server with
+// the actor interceptor, and returns the response's status and body.
+func serveActor(t *testing.T, handler pingv1connect.PingServiceHandler, header http.Header) (status int, body string) {
+	t.Helper()
+	return serveWith(t, handler, header, NewActorInterceptor())
+}
+
+// serveWith sends a ping with header to handler through a real server with
+// interceptors, and returns the response's status and body.
+func serveWith(t *testing.T, handler pingv1connect.PingServiceHandler, header http.Header, interceptors ...connect.ServerInterceptor) (status int, body string) {
+	t.Helper()
+	server := connect.NewServer(interceptors...)
+	pingv1connect.RegisterPingServiceHandler(server, handler)
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, server)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+pingv1connect.PingServicePingProcedure, strings.NewReader(`{"message":"hi"}`))
+	if err != nil {
+		t.Fatalf("building the request: %v", err)
+	}
+	for key, values := range header {
+		req.Header[key] = values
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("calling the server: %v", err)
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("reading the response: %v", err)
+	}
+	return res.StatusCode, string(raw)
+}
+
+// Handlers read the call's actor from their context, to record who made what
+// the call changes, so it must be the one the client named, or a new one in
+// place of an ID that isn't usable, and a user unless the client says.
+func TestActorInterceptorPutsActorInContext(t *testing.T) {
+	const actorID = "3e2a8f4c-6b1d-4f9e-a07c-5d8b2e1f9c36"
+	tests := map[string]struct {
+		header   http.Header
+		wantID   string // "" when a new ID is made up
+		wantType string
+	}{
+		"client's actor": {
+			header:   http.Header{"X-Actor-Id": {actorID}, "X-Actor-Type": {"user"}},
+			wantID:   actorID,
+			wantType: "user",
+		},
+		"client's actor, other form": {
+			header:   http.Header{"X-Actor-Id": {strings.ToUpper(actorID)}, "X-Actor-Type": {"user"}},
+			wantID:   actorID,
+			wantType: "user",
+		},
+		"no type": {
+			header:   http.Header{"X-Actor-Id": {actorID}},
+			wantID:   actorID,
+			wantType: "user",
+		},
+		"no ID": {
+			header:   http.Header{"X-Actor-Type": {"user"}},
+			wantType: "user",
+		},
+		"invalid ID": {
+			header:   http.Header{"X-Actor-Id": {"user-123"}, "X-Actor-Type": {"user"}},
+			wantType: "user",
+		},
+		// The nil UUID parses, but names nobody.
+		"nil ID": {
+			header:   http.Header{"X-Actor-Id": {"00000000-0000-0000-0000-000000000000"}, "X-Actor-Type": {"user"}},
+			wantType: "user",
+		},
+		"no headers": {wantType: "user"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var called bool
+			var actor *store.Actor
+			var actorErr error
+			status, body := serveActor(t, actorPing{&called, &actor, &actorErr}, test.header)
+			if status != http.StatusOK || !called {
+				t.Fatalf("status = %d, handler called = %v, want %d and called: %s", status, called, http.StatusOK, body)
+			}
+			if actorErr != nil {
+				t.Fatalf("GetActor() in the handler: %v", actorErr)
+			}
+			if actor == nil {
+				t.Fatal("GetActor() in the handler = nil, want an actor")
+			}
+			if actor.Type != test.wantType {
+				t.Errorf("handler's actor type = %q, want %q", actor.Type, test.wantType)
+			}
+			if test.wantID != "" && actor.ID.String() != test.wantID {
+				t.Errorf("handler's actor ID = %s, want %s", actor.ID, test.wantID)
+			}
+			if test.wantID == "" && actor.ID == uuid.Nil() {
+				t.Errorf("handler's actor ID = %s, want a new one", actor.ID)
+			}
+		})
+	}
+}
+
+// A made-up ID is the call's own, so two calls without one aren't taken for
+// the same actor.
+func TestActorInterceptorMakesUpIDPerCall(t *testing.T) {
+	ids := map[uuid.UUID]bool{}
+	for range 3 {
+		var called bool
+		var actor *store.Actor
+		var actorErr error
+		status, body := serveActor(t, actorPing{&called, &actor, &actorErr}, nil)
+		if status != http.StatusOK || actorErr != nil || actor == nil {
+			t.Fatalf("status = %d, GetActor() = %+v, %v, want %d and an actor: %s", status, actor, actorErr, http.StatusOK, body)
+		}
+		if ids[actor.ID] {
+			t.Errorf("actor ID %s made up twice", actor.ID)
+		}
+		ids[actor.ID] = true
+	}
+}
+
+// requestIDPing answers every call, keeping what GetActor and GetRequestID
+// give in its context.
+type requestIDPing struct {
+	called *bool
+	actor  **store.Actor
+	id     *uuid.UUID
+}
+
+func (p requestIDPing) Ping(ctx context.Context, req *pingv1.PingRequest) (*pingv1.PingResponse, error) {
+	*p.called = true
+	*p.actor, _ = GetActor(ctx)
+	*p.id, _ = GetRequestID(ctx)
+	return &pingv1.PingResponse{Message: req.Message}, nil
+}
+
+// The audit log records the request each change was made in, so the actor
+// must carry the call's request ID: the client's, or the one made up for it.
+func TestRequestIDInterceptorPutsIDInActor(t *testing.T) {
+	const clientID = "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
+	for name, header := range map[string]http.Header{
+		"client's ID": {"X-Request-Id": {clientID}},
+		"no ID":       nil,
+		"invalid ID":  {"X-Request-Id": {"req-123"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var called bool
+			var actor *store.Actor
+			var id uuid.UUID
+			status, body := serveWith(t, requestIDPing{&called, &actor, &id}, header,
+				NewActorInterceptor(), NewRequestIDInterceptor())
+			if status != http.StatusOK || !called {
+				t.Fatalf("status = %d, handler called = %v, want %d and called: %s", status, called, http.StatusOK, body)
+			}
+			if actor == nil {
+				t.Fatal("GetActor() in the handler = nil, want an actor")
+			}
+			if id == uuid.Nil() {
+				t.Fatal("GetRequestID() in the handler = the nil UUID, want the call's ID")
+			}
+			if actor.RequestID != id {
+				t.Errorf("actor's request ID = %s, want the call's %s", actor.RequestID, id)
+			}
+			if header != nil && header.Get("X-Request-Id") == clientID && id.String() != clientID {
+				t.Errorf("call's request ID = %s, want the client's %s", id, clientID)
+			}
+		})
+	}
+}
+
+// Calls don't share an actor, so one call's request ID never lands in
+// another's.
+func TestRequestIDInterceptorKeepsActorsApart(t *testing.T) {
+	var actors []*store.Actor
+	for _, id := range []string{"f81d4fae-7dec-11d0-a765-00a0c91e6bf6", "0b7e7f5e-8a51-4c3e-9d6a-2f1c5b8e4a90"} {
+		var called bool
+		var actor *store.Actor
+		var got uuid.UUID
+		status, body := serveWith(t, requestIDPing{&called, &actor, &got}, http.Header{"X-Request-Id": {id}},
+			NewActorInterceptor(), NewRequestIDInterceptor())
+		if status != http.StatusOK || actor == nil {
+			t.Fatalf("status = %d, actor = %+v, want %d and an actor: %s", status, actor, http.StatusOK, body)
+		}
+		actors = append(actors, actor)
+	}
+	if actors[0] == actors[1] || actors[0].RequestID == actors[1].RequestID {
+		t.Errorf("both calls got request ID %s, want each its own", actors[0].RequestID)
+	}
+}
+
+// A server with the request ID interceptor but not the actor one in front of
+// it is misconfigured, so its calls fail as internal before reaching the
+// handler rather than log changes without a request.
+func TestRequestIDInterceptorWithoutActor(t *testing.T) {
+	for name, interceptors := range map[string][]connect.ServerInterceptor{
+		"no actor interceptor":     {NewRequestIDInterceptor()},
+		"actor interceptor behind": {NewRequestIDInterceptor(), NewActorInterceptor()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var called bool
+			var actor *store.Actor
+			var id uuid.UUID
+			status, body := serveWith(t, requestIDPing{&called, &actor, &id}, nil, interceptors...)
+			if called {
+				t.Errorf("the handler was called, want the call stopped before it")
+			}
+			if status != http.StatusInternalServerError {
+				t.Errorf("status = %d, want %d: %s", status, http.StatusInternalServerError, body)
+			}
+			var res struct{ Code string }
+			if err := json.Unmarshal([]byte(body), &res); err != nil {
+				t.Fatalf("decoding response %q: %v", body, err)
+			}
+			if res.Code != connect.CodeInternal.String() {
+				t.Errorf("code = %q, want %q", res.Code, connect.CodeInternal.String())
+			}
+		})
+	}
+}
+
+// Code run outside a call has no actor, and must be told so rather than get
+// one that looks real.
+func TestGetActorWithoutOne(t *testing.T) {
+	actor, err := GetActor(context.Background())
+	if err == nil {
+		t.Fatalf("GetActor() = %+v, want an error", actor)
+	}
+	if actor != nil {
+		t.Errorf("GetActor() = %+v on error, want nil", actor)
+	}
+}
+
+// Only NewActorInterceptor sets the actor: a value stored by another package,
+// even under the same name, isn't taken for it.
+func TestGetActorIgnoresOtherKeys(t *testing.T) {
+	type otherKey string
+	want := &store.Actor{Type: "user", ID: uuid.New(), RequestID: uuid.NewV7()}
+	for name, ctx := range map[string]context.Context{
+		"string key":        context.WithValue(context.Background(), "actor", want),
+		"other package key": context.WithValue(context.Background(), otherKey("actor"), want),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if actor, err := GetActor(ctx); err == nil {
+				t.Errorf("GetActor() = %+v, want an error", actor)
 			}
 		})
 	}

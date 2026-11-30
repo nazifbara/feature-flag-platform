@@ -48,7 +48,7 @@ func TestCreateFlag(t *testing.T) {
 	t.Run("creates the flag", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		before := time.Now()
-		got, err := store.CreateFlag(ctx, "new-checkout")
+		got, err := store.CreateFlag(ctx, "new-checkout", testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
@@ -78,11 +78,11 @@ func TestCreateFlag(t *testing.T) {
 
 	t.Run("each flag gets its own ID", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		a, err := store.CreateFlag(ctx, "new-checkout")
+		a, err := store.CreateFlag(ctx, "new-checkout", testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
-		b, err := store.CreateFlag(ctx, "dark-mode")
+		b, err := store.CreateFlag(ctx, "dark-mode", testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
@@ -94,11 +94,11 @@ func TestCreateFlag(t *testing.T) {
 	// Flags sharing a salt would roll out to the same users.
 	t.Run("each flag gets its own salt", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		a, err := store.CreateFlag(ctx, "new-checkout")
+		a, err := store.CreateFlag(ctx, "new-checkout", testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
-		b, err := store.CreateFlag(ctx, "dark-mode")
+		b, err := store.CreateFlag(ctx, "dark-mode", testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
@@ -159,7 +159,7 @@ func TestCreateFlagNormalizesKey(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
-			got, err := store.CreateFlag(ctx, test.key)
+			got, err := store.CreateFlag(ctx, test.key, testActor)
 			if err != nil {
 				t.Fatalf("CreateFlag(%q): %v", test.key, err)
 			}
@@ -219,7 +219,7 @@ func TestCreateFlagRejectsInvalidKey(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
-			got, err := store.CreateFlag(ctx, test.key)
+			got, err := store.CreateFlag(ctx, test.key, testActor)
 			wantConnectErr(t, err, test.want)
 			if got != (database.Flag{}) {
 				t.Fatalf("CreateFlag() = %+v on error, want the zero Flag", got)
@@ -241,11 +241,11 @@ func TestCreateFlagRejectsDuplicateKey(t *testing.T) {
 	for _, key := range []string{"new-checkout", "New-Checkout", "NEW-CHECKOUT", "  new-checkout  ", "\tNew-Checkout\n"} {
 		t.Run(key, func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
-			first, err := store.CreateFlag(ctx, "new-checkout")
+			first, err := store.CreateFlag(ctx, "new-checkout", testActor)
 			if err != nil {
 				t.Fatalf("CreateFlag() first call: %v", err)
 			}
-			got, err := store.CreateFlag(ctx, key)
+			got, err := store.CreateFlag(ctx, key, testActor)
 			wantConnectErr(t, err, exists)
 			if got != (database.Flag{}) {
 				t.Fatalf("CreateFlag() = %+v on error, want the zero Flag", got)
@@ -283,7 +283,7 @@ func TestCreateFlagReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.CreateFlag(test.ctx, "new-checkout")
+			got, err := store.CreateFlag(test.ctx, "new-checkout", testActor)
 			wantConnectErr(t, err, test.want)
 			if got != (database.Flag{}) {
 				t.Fatalf("CreateFlag() = %+v on error, want the zero Flag", got)
@@ -299,7 +299,7 @@ func TestCreateFlagReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.CreateFlag(context.Background(), "new-checkout")
+		got, err := store.CreateFlag(context.Background(), "new-checkout", testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the flag"))
 		if got != (database.Flag{}) {
 			t.Fatalf("CreateFlag() = %+v on error, want the zero Flag", got)
@@ -371,7 +371,7 @@ func TestCreateFlagBumpsEnvVersions(t *testing.T) {
 		errs := make(chan error, racers)
 		for i := range racers {
 			go func() {
-				_, err := store.CreateFlag(ctx, fmt.Sprintf("flag-%d", i))
+				_, err := store.CreateFlag(ctx, fmt.Sprintf("flag-%d", i), testActor)
 				errs <- err
 			}()
 		}
@@ -387,7 +387,7 @@ func TestCreateFlagBumpsEnvVersions(t *testing.T) {
 
 	t.Run("no environments to bump", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		if _, err := store.CreateFlag(ctx, "new-checkout"); err != nil {
+		if _, err := store.CreateFlag(ctx, "new-checkout", testActor); err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
 	})
@@ -398,7 +398,7 @@ func TestCreateFlagBumpsEnvVersions(t *testing.T) {
 		mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
 		for _, key := range []string{"", "not valid", "new-checkout"} {
-			if _, err := store.CreateFlag(ctx, key); err == nil {
+			if _, err := store.CreateFlag(ctx, key, testActor); err == nil {
 				t.Fatalf("CreateFlag(%q) = nil error, want it rejected", key)
 			}
 			if got := mustGetEnv(t, store, env.ID).Version; got != env.Version {
@@ -411,7 +411,7 @@ func TestCreateFlagBumpsEnvVersions(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		env := mustCreateEnv(t, store, "production")
 		rejectNewFlagSettings(t, store)
-		if _, err := store.CreateFlag(ctx, "new-checkout"); err == nil {
+		if _, err := store.CreateFlag(ctx, "new-checkout", testActor); err == nil {
 			t.Fatal("CreateFlag() = nil error, want it to fail")
 		}
 		if got := mustGetEnv(t, store, env.ID).Version; got != env.Version {
@@ -424,7 +424,7 @@ func TestCreateFlagBumpsEnvVersions(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		env := mustCreateEnv(t, store, "production")
 		rejectEnvBumps(t, store)
-		got, err := store.CreateFlag(ctx, "new-checkout")
+		got, err := store.CreateFlag(ctx, "new-checkout", testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the flag"))
 		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
 			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
@@ -521,7 +521,7 @@ func TestCreateFlagLogsChange(t *testing.T) {
 		older := mustCreateEnv(t, store, "staging")
 		mustCreateFlag(t, store, "dark-mode")
 		newer := mustCreateEnv(t, store, "production")
-		f, err := store.CreateFlag(ctx, " New-Checkout ")
+		f, err := store.CreateFlag(ctx, " New-Checkout ", testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
@@ -598,7 +598,7 @@ func TestCreateFlagLogsChange(t *testing.T) {
 		errs := make(chan error, racers)
 		for i := range racers {
 			go func() {
-				_, err := store.CreateFlag(ctx, fmt.Sprintf("flag-%d", i))
+				_, err := store.CreateFlag(ctx, fmt.Sprintf("flag-%d", i), testActor)
 				errs <- err
 			}()
 		}
@@ -632,7 +632,7 @@ func TestCreateFlagLogsChange(t *testing.T) {
 		mustCreateFlag(t, store, "new-checkout")
 		before := changeLogCount(t, store)
 		for _, key := range []string{"", "not valid", "new-checkout"} {
-			if _, err := store.CreateFlag(ctx, key); err == nil {
+			if _, err := store.CreateFlag(ctx, key, testActor); err == nil {
 				t.Fatalf("CreateFlag(%q) = nil error, want it rejected", key)
 			}
 			if got := changeLogCount(t, store); got != before {
@@ -645,7 +645,7 @@ func TestCreateFlagLogsChange(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		mustCreateEnv(t, store, "production")
 		rejectNewFlagSettings(t, store)
-		if _, err := store.CreateFlag(ctx, "new-checkout"); err == nil {
+		if _, err := store.CreateFlag(ctx, "new-checkout", testActor); err == nil {
 			t.Fatal("CreateFlag() = nil error, want it to fail")
 		}
 		if n := changeLogCount(t, store); n != 0 {
@@ -657,7 +657,7 @@ func TestCreateFlagLogsChange(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		mustCreateEnv(t, store, "production")
 		rejectEnvBumps(t, store)
-		if _, err := store.CreateFlag(ctx, "new-checkout"); err == nil {
+		if _, err := store.CreateFlag(ctx, "new-checkout", testActor); err == nil {
 			t.Fatal("CreateFlag() = nil error, want it to fail")
 		}
 		if n := changeLogCount(t, store); n != 0 {
@@ -671,7 +671,7 @@ func TestCreateFlagLogsChange(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		env := mustCreateEnv(t, store, "production")
 		rejectNewChangeLogs(t, store)
-		got, err := store.CreateFlag(ctx, "new-checkout")
+		got, err := store.CreateFlag(ctx, "new-checkout", testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the flag"))
 		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
 			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
@@ -688,6 +688,122 @@ func TestCreateFlagLogsChange(t *testing.T) {
 	})
 }
 
+// A new flag is audit logged once on its own and once per setting it starts
+// with, all as made by the actor in the request, so the log says who created
+// what and in which call.
+func TestCreateFlagLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request's differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New(), RequestID: uuid.NewV7()}
+	disabled := sql.NullBool{Bool: false, Valid: true}
+	noFallthrough := sql.NullFloat64{Float64: 0, Valid: true}
+
+	// Other flags are set up as testActor, so a request ID of its own picks
+	// out actor's entries.
+	t.Run("the flag and each setting", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		production := mustCreateEnv(t, store, "production")
+		staging := mustCreateEnv(t, store, "staging")
+		mustCreateFlag(t, store, "dark-mode")
+		before := auditLogCount(t, store)
+		f, err := store.CreateFlag(ctx, " New-Checkout ", actor)
+		if err != nil {
+			t.Fatalf("CreateFlag(): %v", err)
+		}
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == actor.RequestID {
+				got = append(got, e)
+			}
+		}
+		if len(got) != 3 {
+			t.Fatalf("%d audit log entries for the request, want 3: %+v", len(got), got)
+		}
+		c := flagCreation{production: production, staging: staging, flag: f, actorID: actor.ID, requestID: actor.RequestID}
+		want := []auditEntry{
+			c.entry(nil, "flag-created", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt),
+			c.entry(&production, "setting-created", disabled, noFallthrough, got[1].CreatedAt),
+			c.entry(&staging, "setting-created", disabled, noFallthrough, got[2].CreatedAt),
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if n := auditLogCount(t, store); n != before+3 {
+			t.Errorf("%d audit log entries, want %d: other flags were logged again", n, before+3)
+		}
+	})
+
+	t.Run("no environments: the flag only", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		f, err := store.CreateFlag(ctx, "new-checkout", actor)
+		if err != nil {
+			t.Fatalf("CreateFlag(): %v", err)
+		}
+		got := storedAuditEntries(t, store)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		c := flagCreation{flag: f, actorID: actor.ID, requestID: actor.RequestID}
+		want := []auditEntry{c.entry(nil, "flag-created", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	// Nothing was created, so nobody created anything.
+	t.Run("rejected flag logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "production")
+		mustCreateFlag(t, store, "new-checkout")
+		before := auditLogCount(t, store)
+		for _, key := range []string{"", "not valid", "New-Checkout"} {
+			if _, err := store.CreateFlag(ctx, key, actor); err == nil {
+				t.Fatalf("CreateFlag(%q) = nil error, want it rejected", key)
+			}
+			if got := auditLogCount(t, store); got != before {
+				t.Fatalf("%d audit log entries after CreateFlag(%q), want %d", got, key, before)
+			}
+		}
+	})
+
+	t.Run("failed change log logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "production")
+		rejectNewChangeLogs(t, store)
+		if _, err := store.CreateFlag(ctx, "new-checkout", actor); err == nil {
+			t.Fatal("CreateFlag() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != 0 {
+			t.Fatalf("%d audit log entries, want 0", n)
+		}
+	})
+
+	// A flag nobody is on record as creating doesn't get created.
+	t.Run("failed audit log undoes the flag", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env := mustCreateEnv(t, store, "production")
+		rejectNewAuditLogs(t, store)
+		got, err := store.CreateFlag(ctx, "new-checkout", actor)
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the flag"))
+		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
+			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
+		}
+		if n := flagCount(t, store); n != 0 {
+			t.Errorf("%d flags after a failed audit log, want 0", n)
+		}
+		if n := flagSettingCount(t, store); n != 0 {
+			t.Errorf("%d flag settings after a failed audit log, want 0", n)
+		}
+		if n := changeLogCount(t, store); n != 0 {
+			t.Errorf("%d change log entries after a failed audit log, want 0", n)
+		}
+		if got := mustGetEnv(t, store, env.ID).Version; got != env.Version {
+			t.Errorf("version = %d, want %d", got, env.Version)
+		}
+	})
+}
+
 func TestGetFlag(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
@@ -696,7 +812,7 @@ func TestGetFlag(t *testing.T) {
 	// caught.
 	created := make(map[string]database.Flag)
 	for _, key := range []string{"new-checkout", "dark-mode", "v2-api"} {
-		f, err := store.CreateFlag(ctx, key)
+		f, err := store.CreateFlag(ctx, key, testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(%q): %v", key, err)
 		}
@@ -717,7 +833,7 @@ func TestGetFlag(t *testing.T) {
 
 	// The key comes back as it was stored, trimmed and lowercased.
 	t.Run("returns the normalized key", func(t *testing.T) {
-		f, err := store.CreateFlag(ctx, "  Beta-Banner  ")
+		f, err := store.CreateFlag(ctx, "  Beta-Banner  ", testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
@@ -733,7 +849,7 @@ func TestGetFlag(t *testing.T) {
 	// A new flag's timestamps are equal, so this catches created_at and
 	// updated_at being read into the wrong fields.
 	t.Run("returns distinct created_at and updated_at", func(t *testing.T) {
-		f, err := store.CreateFlag(ctx, "aged")
+		f, err := store.CreateFlag(ctx, "aged", testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
@@ -773,7 +889,7 @@ func TestGetFlag(t *testing.T) {
 		wantConnectErr(t, err, notFound)
 	})
 	t.Run("deleted flag is not found", func(t *testing.T) {
-		f, err := store.CreateFlag(ctx, "temporary")
+		f, err := store.CreateFlag(ctx, "temporary", testActor)
 		if err != nil {
 			t.Fatalf("CreateFlag(): %v", err)
 		}
@@ -785,7 +901,7 @@ func TestGetFlag(t *testing.T) {
 
 func TestGetFlagReportsErrors(t *testing.T) {
 	store := newTestStore(t)
-	f, err := store.CreateFlag(context.Background(), "new-checkout")
+	f, err := store.CreateFlag(context.Background(), "new-checkout", testActor)
 	if err != nil {
 		t.Fatalf("CreateFlag(): %v", err)
 	}
@@ -833,7 +949,7 @@ func TestGetFlagReportsErrors(t *testing.T) {
 
 func mustCreateFlag(t *testing.T, store *Store, key string) database.Flag {
 	t.Helper()
-	f, err := store.CreateFlag(context.Background(), key)
+	f, err := store.CreateFlag(context.Background(), key, testActor)
 	if err != nil {
 		t.Fatalf("CreateFlag(%q): %v", key, err)
 	}

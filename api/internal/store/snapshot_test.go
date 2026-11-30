@@ -254,7 +254,7 @@ func TestSnapshotEnvAndChangeLogAgree(t *testing.T) {
 		func() error { _, err := store.DeleteRule(ctx, rules[1].ID); return err },
 		func() error { _, err := store.UpdateFlag(ctx, checkout.ID, "checkout-v2"); return err },
 		func() error { _, err := store.DeleteFlag(ctx, gone.ID); return err },
-		func() error { _, err := store.CreateFlag(ctx, "fresh"); return err },
+		func() error { _, err := store.CreateFlag(ctx, "fresh", testActor); return err },
 	}
 	for i, write := range writes {
 		if err := write(); err != nil {

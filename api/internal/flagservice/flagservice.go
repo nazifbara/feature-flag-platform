@@ -6,6 +6,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/nazifbara/feature-flag-platform/api/internal/database"
+	"github.com/nazifbara/feature-flag-platform/api/internal/interceptor"
 	"github.com/nazifbara/feature-flag-platform/api/internal/store"
 	"github.com/nazifbara/feature-flag-platform/api/internal/utils"
 	flagv1 "github.com/nazifbara/feature-flag-platform/gen/go/ffp/flag/v1"
@@ -42,7 +43,11 @@ func flagToProto(storedFlag database.Flag) *flagv1.Flag {
 // returns the flag as stored, with its new id and salt. Store errors reach the
 // client as they are, since they're already connect errors meant for it.
 func (s *Service) Create(ctx context.Context, req *flagv1.CreateRequest) (*flagv1.CreateResponse, error) {
-	storedFlag, err := s.store.CreateFlag(ctx, req.Key)
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	storedFlag, err := s.store.CreateFlag(ctx, req.Key, actor)
 	if err != nil {
 		return nil, err
 	}

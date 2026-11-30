@@ -1,0 +1,65 @@
+-- name: AuditLogFlagCreated :exec
+-- Logs a new flag once, as made by the actor in the request, whatever
+-- environments there are. The settings it starts with are logged apart, by
+-- AuditLogSettingsCreatedForFlag.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    flag_id,
+    flag_key,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    f.id,
+    f.key,
+    'flag-created',
+    clock_timestamp()
+FROM flags AS f
+WHERE f.id = sqlc.arg('flag_id');
+
+-- name: AuditLogSettingsCreatedForFlag :exec
+-- Logs the setting a new flag starts with in every environment, as created by
+-- the actor in the request. It reads the settings, so it runs after
+-- CreateSettingsForFlag. The clock is read once so all the entries for one flag
+-- share a created_at.
+WITH now AS (SELECT clock_timestamp() AS ts)
+
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    environment_id,
+    environment_name,
+    flag_id,
+    flag_key,
+    setting_new_enabled,
+    setting_new_fallthrough,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    e.id,
+    e.name,
+    f.id,
+    f.key,
+    fs.enabled,
+    fs.fallthrough,
+    'setting-created',
+    now.ts
+FROM flag_settings AS fs
+INNER JOIN environments AS e ON fs.environment_id = e.id
+INNER JOIN flags AS f ON fs.flag_id = f.id
+CROSS JOIN now
+WHERE fs.flag_id = sqlc.arg('flag_id');
