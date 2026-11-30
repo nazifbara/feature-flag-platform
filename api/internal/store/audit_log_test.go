@@ -211,14 +211,14 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 
 // flagCreation is a flag created in production and staging next to another
 // flag, with its staging setting changed from the default, and the actor and
-// request to log its creation as made by.
+// request ID to log its creation under.
 type flagCreation struct {
 	production, staging database.Environment
 	flag                database.Flag
 	actorID, requestID  uuid.UUID
 }
 
-// setUpFlagCreation sets up a flagCreation with a new actor and request, and
+// setUpFlagCreation sets up a flagCreation with a new actor and request ID, and
 // empties the audit log CreateFlag wrote to, so tests see only what the query
 // they call logs.
 func setUpFlagCreation(t *testing.T, store *Store) flagCreation {
@@ -271,7 +271,7 @@ func (c flagCreation) entry(env *database.Environment, action string, enabled sq
 }
 
 // A flag's creation is logged once, in no environment, as made by the actor
-// in the request, whatever environments there are. Its settings have entries
+// in the call, whatever environments there are. Its settings have entries
 // of their own, and other flags have nothing logged.
 func TestAuditLogFlagCreated(t *testing.T) {
 	store := newTestStore(t)
@@ -319,7 +319,7 @@ func TestAuditLogFlagCreated(t *testing.T) {
 }
 
 // Each setting a new flag starts with is logged in its environment, as created
-// by the actor in the request, with the values it has, not the defaults, and
+// by the actor in the call, with the values it has, not the defaults, and
 // with nothing about other flags' settings.
 func TestAuditLogSettingsCreatedForFlag(t *testing.T) {
 	store := newTestStore(t)

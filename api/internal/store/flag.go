@@ -56,7 +56,7 @@ func normalizeFlagKey(action, key string) (string, error) {
 // of its own, and a disabled setting in every existing environment, whose
 // versions it bumps and whose change logs record it, in one transaction. The
 // audit log records the flag and each of its settings as created by actor in
-// the request requestID.
+// the call requestID identifies.
 func (s *Store) CreateFlag(ctx context.Context, key string, requestID uuid.UUID, actor *Actor) (database.Flag, error) {
 	key, err := normalizeFlagKey("create", key)
 	if err != nil {

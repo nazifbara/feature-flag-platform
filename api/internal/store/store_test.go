@@ -16,7 +16,7 @@ import (
 func TestMain(m *testing.M) { testutil.Main(m) }
 
 // testActor and testRequestID are who the tests change things as and in
-// which request, where that doesn't matter.
+// which call, where that doesn't matter.
 var (
 	testActor     = &Actor{Type: "user", ID: uuid.New()}
 	testRequestID = uuid.NewV7()

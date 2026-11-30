@@ -70,7 +70,7 @@ func flagCount(t *testing.T, db *sql.DB) int {
 }
 
 // asActor gives ctx with headers naming the user actorID as making the call,
-// in the request requestID.
+// in the call requestID identifies.
 func asActor(ctx context.Context, actorID, requestID uuid.UUID) context.Context {
 	ctx, info := connect.NewClientContext(ctx)
 	info.RequestHeader().Set("X-Actor-Id", actorID.String())
@@ -243,7 +243,7 @@ func TestCreate(t *testing.T) {
 	})
 }
 
-// Create logs who created the flag and in which call: the actor and request
+// Create logs who created the flag and in which call: the actor and request ID
 // the client named in its headers, for the flag and for each setting it
 // starts with.
 func TestCreateLogsAudit(t *testing.T) {

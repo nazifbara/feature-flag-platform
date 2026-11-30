@@ -1,5 +1,5 @@
 -- name: AuditLogFlagCreated :exec
--- Logs a new flag once, as made by the actor in the request, whatever
+-- Logs a new flag once, as made by the actor in the call, whatever
 -- environments there are. The settings it starts with are logged apart, by
 -- AuditLogSettingsCreatedForFlag.
 INSERT INTO audit_logs (
@@ -26,7 +26,7 @@ WHERE f.id = sqlc.arg('flag_id');
 
 -- name: AuditLogSettingsCreatedForFlag :exec
 -- Logs the setting a new flag starts with in every environment, as created by
--- the actor in the request. It reads the settings, so it runs after
+-- the actor in the call. It reads the settings, so it runs after
 -- CreateSettingsForFlag. The clock is read once so all the entries for one flag
 -- share a created_at.
 WITH now AS (SELECT clock_timestamp() AS ts)

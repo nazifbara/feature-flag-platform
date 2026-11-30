@@ -28,7 +28,7 @@ import (
 func TestMain(m *testing.M) { testutil.Main(m) }
 
 // testActor and testRequestID are who the tests set flags up as and in which
-// request, where that doesn't matter.
+// call, where that doesn't matter.
 var (
 	testActor     = &store.Actor{Type: "user", ID: uuid.New()}
 	testRequestID = uuid.NewV7()
