@@ -689,12 +689,12 @@ func TestCreateFlagLogsChange(t *testing.T) {
 }
 
 // A new flag is audit logged once on its own and once per setting it starts
-// with, all as made by the actor in the request, so the log says who created
+// with, all as made by the actor in the call, so the log says who created
 // what and in which call.
 func TestCreateFlagLogsAudit(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	// The actor's ID and the request's differ, so swapping them shows.
+	// The actor's ID and the request ID differ, so swapping them shows.
 	actor := &Actor{Type: "user", ID: uuid.New()}
 	requestID := uuid.NewV7()
 	disabled := sql.NullBool{Bool: false, Valid: true}

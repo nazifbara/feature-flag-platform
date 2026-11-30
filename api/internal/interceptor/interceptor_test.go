@@ -361,7 +361,7 @@ func TestLoggingInterceptorReplacesInvalidRequestIDs(t *testing.T) {
 	}
 }
 
-// Replaced IDs are new each time, so two bad requests don't share one.
+// Replaced IDs are new each time, so two calls with bad IDs don't share one.
 func TestLoggingInterceptorReplacesInvalidRequestIDsDistinctly(t *testing.T) {
 	header := http.Header{"X-Request-Id": {"req-123"}}
 	_, _, first, _, _ := callWithHeader(t, nil, header)

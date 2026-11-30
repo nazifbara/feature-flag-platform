@@ -171,7 +171,7 @@ func TestReplaceLogAttrExpandsErrors(t *testing.T) {
 }
 
 // A connect error's text leaves out its cause, but the log must show it: it's
-// what the request actually failed on.
+// what the call actually failed on.
 func TestReplaceLogAttrLogsConnectCauses(t *testing.T) {
 	cause := apperr.WithAttrs(errors.New(`pq: relation "rules" does not exist`), "rule_id", 7)
 	err := fmt.Errorf("creating: %w", connect.NewError(connect.CodeInternal, "can't create the rule").WithCause(cause))
