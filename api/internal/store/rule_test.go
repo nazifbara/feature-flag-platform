@@ -1689,7 +1689,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 	t.Run("logs the current key and position", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b")
-		if _, err := store.UpdateFlag(ctx, setting.FlagID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, setting.FlagID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 0}); err != nil {
@@ -2156,7 +2156,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 	t.Run("logs the current key and position", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b")
-		if _, err := store.UpdateFlag(ctx, setting.FlagID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, setting.FlagID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 0}); err != nil {
@@ -2523,7 +2523,7 @@ func TestChangeRulePositionLogsChange(t *testing.T) {
 	t.Run("logs the current key and position", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c")
-		if _, err := store.UpdateFlag(ctx, setting.FlagID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, setting.FlagID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		// b moves from 1 to 2 to make room.

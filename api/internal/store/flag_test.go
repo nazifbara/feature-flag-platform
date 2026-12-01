@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -966,7 +967,7 @@ func TestUpdateFlag(t *testing.T) {
 	t.Run("changes the key", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
-		got, err := store.UpdateFlag(ctx, f.ID, "checkout-v2")
+		got, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
@@ -990,7 +991,7 @@ func TestUpdateFlag(t *testing.T) {
 		a := mustCreateFlag(t, store, "a")
 		b := mustCreateFlag(t, store, "b")
 		c := mustCreateFlag(t, store, "c")
-		if _, err := store.UpdateFlag(ctx, b.ID, "bb"); err != nil {
+		if _, err := store.UpdateFlag(ctx, b.ID, "bb", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		for _, f := range []database.Flag{a, c} {
@@ -1041,7 +1042,7 @@ func TestUpdateFlag(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				testutil.ResetDB(t, store.db)
 				f := mustCreateFlag(t, store, "new-checkout")
-				got, err := store.UpdateFlag(ctx, f.ID, test.key)
+				got, err := store.UpdateFlag(ctx, f.ID, test.key, testRequestID, testActor)
 				if err != nil {
 					t.Fatalf("UpdateFlag(%q): %v", test.key, err)
 				}
@@ -1062,7 +1063,7 @@ func TestUpdateFlag(t *testing.T) {
 			t.Run(key, func(t *testing.T) {
 				testutil.ResetDB(t, store.db)
 				f := mustCreateFlag(t, store, "new-checkout")
-				got, err := store.UpdateFlag(ctx, f.ID, key)
+				got, err := store.UpdateFlag(ctx, f.ID, key, testRequestID, testActor)
 				if err != nil {
 					t.Fatalf("UpdateFlag(%q): %v", key, err)
 				}
@@ -1080,11 +1081,11 @@ func TestUpdateFlag(t *testing.T) {
 	t.Run("old key can be reused", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "checkout")
-		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v1"); err != nil {
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v1", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		other := mustCreateFlag(t, store, "dark-mode")
-		if _, err := store.UpdateFlag(ctx, other.ID, "checkout"); err != nil {
+		if _, err := store.UpdateFlag(ctx, other.ID, "checkout", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag() to the freed key: %v", err)
 		}
 		mustCreateFlag(t, store, "dark-mode")
@@ -1122,7 +1123,7 @@ func TestUpdateFlagRejectsInvalidKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			f := mustCreateFlag(t, store, "new-checkout")
-			got, err := store.UpdateFlag(ctx, f.ID, test.key)
+			got, err := store.UpdateFlag(ctx, f.ID, test.key, testRequestID, testActor)
 			wantConnectErr(t, err, test.want)
 			if got != (database.Flag{}) {
 				t.Fatalf("UpdateFlag() = %+v on error, want the zero Flag", got)
@@ -1138,7 +1139,7 @@ func TestUpdateFlagRejectsInvalidKey(t *testing.T) {
 	// that doesn't exist.
 	t.Run("invalid key checked before the ID", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		_, err := store.UpdateFlag(ctx, uuid.New(), "   ")
+		_, err := store.UpdateFlag(ctx, uuid.New(), "   ", testRequestID, testActor)
 		wantConnectErr(t, err, empty)
 	})
 }
@@ -1155,7 +1156,7 @@ func TestUpdateFlagRejectsDuplicateKey(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			taken := mustCreateFlag(t, store, "new-checkout")
 			f := mustCreateFlag(t, store, "dark-mode")
-			got, err := store.UpdateFlag(ctx, f.ID, key)
+			got, err := store.UpdateFlag(ctx, f.ID, key, testRequestID, testActor)
 			wantConnectErr(t, err, exists)
 			if got != (database.Flag{}) {
 				t.Fatalf("UpdateFlag() = %+v on error, want the zero Flag", got)
@@ -1178,7 +1179,7 @@ func TestUpdateFlagNotFound(t *testing.T) {
 	t.Run("unknown ID", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
-		got, err := store.UpdateFlag(ctx, uuid.New(), "checkout-v2")
+		got, err := store.UpdateFlag(ctx, uuid.New(), "checkout-v2", testRequestID, testActor)
 		wantConnectErr(t, err, notFound)
 		if got != (database.Flag{}) {
 			t.Fatalf("UpdateFlag() = %+v on error, want the zero Flag", got)
@@ -1190,14 +1191,14 @@ func TestUpdateFlagNotFound(t *testing.T) {
 	})
 	t.Run("zero ID", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		_, err := store.UpdateFlag(ctx, uuid.Nil(), "checkout-v2")
+		_, err := store.UpdateFlag(ctx, uuid.Nil(), "checkout-v2", testRequestID, testActor)
 		wantConnectErr(t, err, notFound)
 	})
 	t.Run("deleted flag", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
 		testutil.ResetDB(t, store.db)
-		_, err := store.UpdateFlag(ctx, f.ID, "checkout-v2")
+		_, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor)
 		wantConnectErr(t, err, notFound)
 	})
 }
@@ -1240,7 +1241,7 @@ func TestUpdateFlagBumpsEnvVersions(t *testing.T) {
 		if before[0].Version == before[1].Version {
 			t.Fatalf("both environments at version %d, want them to differ", before[0].Version)
 		}
-		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		for _, env := range before {
@@ -1262,7 +1263,7 @@ func TestUpdateFlagBumpsEnvVersions(t *testing.T) {
 		f := mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
 		for i := range 3 {
-			if _, err := store.UpdateFlag(ctx, f.ID, fmt.Sprintf("key-%d", i)); err != nil {
+			if _, err := store.UpdateFlag(ctx, f.ID, fmt.Sprintf("key-%d", i), testRequestID, testActor); err != nil {
 				t.Fatalf("UpdateFlag(): %v", err)
 			}
 		}
@@ -1278,7 +1279,7 @@ func TestUpdateFlagBumpsEnvVersions(t *testing.T) {
 				testutil.ResetDB(t, store.db)
 				f := mustCreateFlag(t, store, "new-checkout")
 				env := mustCreateEnv(t, store, "production")
-				if _, err := store.UpdateFlag(ctx, f.ID, key); err != nil {
+				if _, err := store.UpdateFlag(ctx, f.ID, key, testRequestID, testActor); err != nil {
 					t.Fatalf("UpdateFlag(%q): %v", key, err)
 				}
 				if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
@@ -1294,7 +1295,7 @@ func TestUpdateFlagBumpsEnvVersions(t *testing.T) {
 		f := mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
 		for _, key := range []string{"checkout-v2", "new-checkout"} {
-			if _, err := store.UpdateFlag(ctx, f.ID, key); err != nil {
+			if _, err := store.UpdateFlag(ctx, f.ID, key, testRequestID, testActor); err != nil {
 				t.Fatalf("UpdateFlag(%q): %v", key, err)
 			}
 		}
@@ -1313,7 +1314,7 @@ func TestUpdateFlagBumpsEnvVersions(t *testing.T) {
 		errs := make(chan error, racers)
 		for range racers {
 			go func() {
-				_, err := store.UpdateFlag(ctx, f.ID, "checkout-v2")
+				_, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor)
 				errs <- err
 			}()
 		}
@@ -1336,7 +1337,7 @@ func TestUpdateFlagBumpsEnvVersions(t *testing.T) {
 		errs := make(chan error, racers)
 		for i := range racers {
 			go func() {
-				_, err := store.UpdateFlag(ctx, f.ID, fmt.Sprintf("key-%d", i))
+				_, err := store.UpdateFlag(ctx, f.ID, fmt.Sprintf("key-%d", i), testRequestID, testActor)
 				errs <- err
 			}()
 		}
@@ -1353,7 +1354,7 @@ func TestUpdateFlagBumpsEnvVersions(t *testing.T) {
 	t.Run("no environments to bump", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 	})
@@ -1375,7 +1376,7 @@ func TestUpdateFlagBumpsEnvVersions(t *testing.T) {
 		}
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
-				_, err := store.UpdateFlag(ctx, test.id, test.key)
+				_, err := store.UpdateFlag(ctx, test.id, test.key, testRequestID, testActor)
 				if got := connect.CodeOf(err); got != test.want {
 					t.Fatalf("UpdateFlag() code = %v, want %v (error: %v)", got, test.want, err)
 				}
@@ -1392,7 +1393,7 @@ func TestUpdateFlagBumpsEnvVersions(t *testing.T) {
 		f := mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
 		rejectEnvBumps(t, store)
-		got, err := store.UpdateFlag(ctx, f.ID, "checkout-v2")
+		got, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag"))
 		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
 			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
@@ -1419,7 +1420,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 		mustCreateFlag(t, store, "dark-mode")
 		newer := mustCreateEnv(t, store, "production")
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.UpdateFlag(ctx, f.ID, " Checkout-V2 "); err != nil {
+		if _, err := store.UpdateFlag(ctx, f.ID, " Checkout-V2 ", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		var want []database.ChangeLog
@@ -1452,7 +1453,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 			mustCreateEnv(t, store, name)
 		}
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		logs := storedChangeLogsFor(t, store, "flag-updated")
@@ -1473,7 +1474,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 		mustCreateFlag(t, store, "dark-mode")
 		f := mustCreateFlag(t, store, "new-checkout")
 		before := changeLogCount(t, store)
-		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		if got, want := changeLogCount(t, store), before+1; got != want {
@@ -1489,7 +1490,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 		f := mustCreateFlag(t, store, "a")
 		keys := []string{"a", "b", "c", "a"}
 		for _, key := range keys[1:] {
-			if _, err := store.UpdateFlag(ctx, f.ID, key); err != nil {
+			if _, err := store.UpdateFlag(ctx, f.ID, key, testRequestID, testActor); err != nil {
 				t.Fatalf("UpdateFlag(%q): %v", key, err)
 			}
 		}
@@ -1514,7 +1515,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 		errs := make(chan error, racers)
 		for i := range racers {
 			go func() {
-				_, err := store.UpdateFlag(ctx, f.ID, fmt.Sprintf("key-%d", i))
+				_, err := store.UpdateFlag(ctx, f.ID, fmt.Sprintf("key-%d", i), testRequestID, testActor)
 				errs <- err
 			}()
 		}
@@ -1542,7 +1543,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 	t.Run("no environments to log", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		if n := changeLogCount(t, store); n != 0 {
@@ -1558,7 +1559,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 				mustCreateEnv(t, store, "production")
 				f := mustCreateFlag(t, store, "new-checkout")
 				before := changeLogCount(t, store)
-				if _, err := store.UpdateFlag(ctx, f.ID, key); err != nil {
+				if _, err := store.UpdateFlag(ctx, f.ID, key, testRequestID, testActor); err != nil {
 					t.Fatalf("UpdateFlag(%q): %v", key, err)
 				}
 				if got := changeLogCount(t, store); got != before {
@@ -1584,7 +1585,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 		}
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
-				if _, err := store.UpdateFlag(ctx, test.id, test.key); err == nil {
+				if _, err := store.UpdateFlag(ctx, test.id, test.key, testRequestID, testActor); err == nil {
 					t.Fatalf("UpdateFlag() = nil error, want it rejected")
 				}
 				if got := changeLogCount(t, store); got != before {
@@ -1599,7 +1600,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 		f := mustCreateFlag(t, store, "new-checkout")
 		mustCreateEnv(t, store, "production")
 		rejectEnvBumps(t, store)
-		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2"); err == nil {
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor); err == nil {
 			t.Fatal("UpdateFlag() = nil error, want it to fail")
 		}
 		if n := len(storedChangeLogsFor(t, store, "flag-updated")); n != 0 {
@@ -1615,7 +1616,7 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 		f := mustCreateFlag(t, store, "new-checkout")
 		before := mustGetEnv(t, store, env.ID)
 		rejectNewChangeLogs(t, store)
-		got, err := store.UpdateFlag(ctx, f.ID, "checkout-v2")
+		got, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag"))
 		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
 			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
@@ -1625,6 +1626,156 @@ func TestUpdateFlagLogsChange(t *testing.T) {
 		}
 		if diff := cmp.Diff(before, mustGetEnv(t, store, env.ID)); diff != "" {
 			t.Errorf("environment changed after a failed log (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// A rename is audit logged once, with the new key next to the old one, as made
+// by the actor in the call, so the log says who renamed the flag and from what.
+func TestUpdateFlagLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+
+	// Other flags are set up as testActor, so a request ID of its own picks
+	// out actor's entries.
+	t.Run("one entry for the rename", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "production")
+		mustCreateEnv(t, store, "staging")
+		mustCreateFlag(t, store, "dark-mode")
+		f := mustCreateFlag(t, store, "new-checkout")
+		before := auditLogCount(t, store)
+		updated, err := store.UpdateFlag(ctx, f.ID, " Checkout-V2 ", requestID, actor)
+		if err != nil {
+			t.Fatalf("UpdateFlag(): %v", err)
+		}
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		want := []auditEntry{{
+			ActorType: "user", ActorID: actor.ID, RequestID: requestID,
+			FlagID:     &f.ID,
+			FlagKey:    sql.NullString{String: updated.Key, Valid: true},
+			FlagOldKey: sql.NullString{String: "new-checkout", Valid: true},
+			Action:     "flag-updated", CreatedAt: got[0].CreatedAt,
+		}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if updated.Key != "checkout-v2" {
+			t.Errorf("UpdateFlag().Key = %q, want %q", updated.Key, "checkout-v2")
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: other flags were logged again", n, before+1)
+		}
+	})
+
+	// The old key comes from the flag before the rename, so renaming twice
+	// logs each step, not the first key twice.
+	t.Run("each rename logs the key it replaced", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		f := mustCreateFlag(t, store, "a")
+		for _, key := range []string{"b", "c"} {
+			if _, err := store.UpdateFlag(ctx, f.ID, key, requestID, actor); err != nil {
+				t.Fatalf("UpdateFlag(%q): %v", key, err)
+			}
+		}
+		var got [][2]string
+		for _, e := range storedAuditEntries(t, store) {
+			if e.Action == "flag-updated" {
+				got = append(got, [2]string{e.FlagOldKey.String, e.FlagKey.String})
+			}
+		}
+		slices.SortFunc(got, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
+		if want := [][2]string{{"a", "b"}, {"b", "c"}}; !slices.Equal(got, want) {
+			t.Errorf("logged renames (old, new) = %v, want %v", got, want)
+		}
+	})
+
+	// Nothing changed, so nobody changed anything.
+	t.Run("same key logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "production")
+		f := mustCreateFlag(t, store, "new-checkout")
+		before := auditLogCount(t, store)
+		if _, err := store.UpdateFlag(ctx, f.ID, " New-Checkout ", requestID, actor); err != nil {
+			t.Fatalf("UpdateFlag(): %v", err)
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Errorf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	t.Run("rejected update logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "production")
+		mustCreateFlag(t, store, "taken")
+		f := mustCreateFlag(t, store, "new-checkout")
+		before := auditLogCount(t, store)
+		tests := map[string]struct {
+			id  uuid.UUID
+			key string
+		}{
+			"invalid key": {f.ID, "not valid"},
+			"taken key":   {f.ID, "taken"},
+			"unknown ID":  {uuid.New(), "checkout-v2"},
+		}
+		for name, test := range tests {
+			t.Run(name, func(t *testing.T) {
+				if _, err := store.UpdateFlag(ctx, test.id, test.key, requestID, actor); err == nil {
+					t.Fatalf("UpdateFlag() = nil error, want it rejected")
+				}
+				if got := auditLogCount(t, store); got != before {
+					t.Fatalf("%d audit log entries, want %d", got, before)
+				}
+			})
+		}
+	})
+
+	t.Run("failed change log logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "production")
+		f := mustCreateFlag(t, store, "new-checkout")
+		before := auditLogCount(t, store)
+		rejectNewChangeLogs(t, store)
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", requestID, actor); err == nil {
+			t.Fatal("UpdateFlag() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	// A rename nobody is on record as making doesn't happen.
+	t.Run("failed audit log keeps the old key", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env := mustCreateEnv(t, store, "production")
+		f := mustCreateFlag(t, store, "new-checkout")
+		before := mustGetEnv(t, store, env.ID)
+		changeLogsBefore := changeLogCount(t, store)
+		rejectNewAuditLogs(t, store)
+		got, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", requestID, actor)
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag"))
+		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
+			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(f, storedFlag(t, store, f.ID)); diff != "" {
+			t.Errorf("flag changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(before, mustGetEnv(t, store, env.ID)); diff != "" {
+			t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if n := changeLogCount(t, store); n != changeLogsBefore {
+			t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
 		}
 	})
 }
@@ -1653,7 +1804,7 @@ func TestUpdateFlagReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.UpdateFlag(test.ctx, f.ID, "checkout-v2")
+			got, err := store.UpdateFlag(test.ctx, f.ID, "checkout-v2", testRequestID, testActor)
 			wantConnectErr(t, err, test.want)
 			if got != (database.Flag{}) {
 				t.Fatalf("UpdateFlag() = %+v on error, want the zero Flag", got)
@@ -1669,7 +1820,7 @@ func TestUpdateFlagReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.UpdateFlag(context.Background(), f.ID, "checkout-v2")
+		got, err := store.UpdateFlag(context.Background(), f.ID, "checkout-v2", testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag"))
 		if got != (database.Flag{}) {
 			t.Fatalf("UpdateFlag() = %+v on error, want the zero Flag", got)
@@ -1703,7 +1854,7 @@ func TestDeleteFlag(t *testing.T) {
 	t.Run("returns the flag after updates", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
-		updated, err := store.UpdateFlag(ctx, f.ID, "checkout-v2")
+		updated, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
@@ -2047,7 +2198,7 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		mustCreateEnv(t, store, "production")
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		before := changeLogCount(t, store)
@@ -2267,7 +2418,7 @@ func TestListFlags(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		a := mustCreateFlag(t, store, "a")
 		mustCreateFlag(t, store, "b")
-		if _, err := store.UpdateFlag(ctx, a.ID, "c"); err != nil {
+		if _, err := store.UpdateFlag(ctx, a.ID, "c", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		if diff := cmp.Diff([]string{"b", "c"}, keysOf(list(t))); diff != "" {

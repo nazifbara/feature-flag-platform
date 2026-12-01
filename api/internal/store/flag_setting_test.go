@@ -1040,7 +1040,7 @@ func TestListSettingsByEnv(t *testing.T) {
 		env := mustCreateEnv(t, store, "production")
 		a := mustCreateFlag(t, store, "a")
 		mustCreateFlag(t, store, "b")
-		if _, err := store.UpdateFlag(ctx, a.ID, "c"); err != nil {
+		if _, err := store.UpdateFlag(ctx, a.ID, "c", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		got := list(t, env.ID)
@@ -1558,7 +1558,7 @@ func TestWritesWaitForMatrixLock(t *testing.T) {
 
 	tests := map[string]func(flag database.Flag, env database.Environment) error{
 		"UpdateFlag": func(flag database.Flag, _ database.Environment) error {
-			_, err := store.UpdateFlag(ctx, flag.ID, "checkout-v2")
+			_, err := store.UpdateFlag(ctx, flag.ID, "checkout-v2", testRequestID, testActor)
 			return err
 		},
 		"DeleteFlag": func(flag database.Flag, _ database.Environment) error {
@@ -1642,7 +1642,7 @@ func TestWritesCanceledWhileWaitingForMatrixLock(t *testing.T) {
 			return err
 		}, "can't create the flag"},
 		"UpdateFlag": {func(ctx context.Context, f fixture) error {
-			_, err := store.UpdateFlag(ctx, f.flag.ID, "checkout-v2")
+			_, err := store.UpdateFlag(ctx, f.flag.ID, "checkout-v2", testRequestID, testActor)
 			return err
 		}, "can't update the flag"},
 		"DeleteFlag": {func(ctx context.Context, f fixture) error {
@@ -1996,7 +1996,7 @@ func TestUpdateFlagSettingLogsChange(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		flag := mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
-		if _, err := store.UpdateFlag(ctx, flag.ID, "checkout-v2"); err != nil {
+		if _, err := store.UpdateFlag(ctx, flag.ID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		mustUpdateFlagSetting(t, store, pairSetting{FlagID: flag.ID, EnvironmentID: env.ID, Enabled: true})

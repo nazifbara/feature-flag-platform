@@ -63,3 +63,31 @@ INNER JOIN environments AS e ON fs.environment_id = e.id
 INNER JOIN flags AS f ON fs.flag_id = f.id
 CROSS JOIN now
 WHERE fs.flag_id = sqlc.arg('flag_id');
+
+-- name: AuditLogFlagUpdated :exec
+-- Logs a flag's new key once, next to the key it replaced, as made by the
+-- actor in the call. It reads the new key, so it runs after the flag is
+-- updated; the old key is gone by then, so it's passed in.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    flag_id,
+    flag_key,
+    flag_old_key,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    f.id,
+    f.key,
+    sqlc.arg('old_key')::varchar,
+    'flag-updated',
+    clock_timestamp()
+FROM flags AS f
+WHERE f.id = sqlc.arg('flag_id');

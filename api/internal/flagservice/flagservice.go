@@ -59,16 +59,26 @@ func (s *Service) Create(ctx context.Context, req *flagv1.CreateRequest) (*flagv
 }
 
 // Update gives the flag with the requested id the requested key, normalized and
-// checked by the store, which also logs the rename in every environment. It
-// returns the flag as stored. The proto's rules reject an id that isn't a UUID;
+// checked by the store, which also logs the rename in every environment and
+// in the audit log, as made by the call's actor in the call. Without the
+// actor or request ID it fails as internal. It returns the flag as stored. The proto's rules reject an id that isn't a UUID;
 // parsing it again here only guards against a caller without them. An id no
 // flag has gives NotFound.
 func (s *Service) Update(ctx context.Context, req *flagv1.UpdateRequest) (*flagv1.UpdateResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	flagID, err := utils.ParseID(req.Id, "flag")
 	if err != nil {
 		return nil, err
 	}
-	updatedFlag, err := s.store.UpdateFlag(ctx, flagID, req.Key)
+	updatedFlag, err := s.store.UpdateFlag(ctx, flagID, req.Key, requestID, actor)
 	if err != nil {
 		return nil, err
 	}
