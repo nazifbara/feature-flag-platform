@@ -78,7 +78,7 @@ type fixture struct {
 func mustSetUp(t *testing.T, st *store.Store, key, name string) fixture {
 	t.Helper()
 	ctx := context.Background()
-	env, err := st.CreateEnv(ctx, name)
+	env, err := st.CreateEnv(ctx, name, testRequestID, testActor)
 	if err != nil {
 		t.Fatalf("CreateEnv(%q): %v", name, err)
 	}

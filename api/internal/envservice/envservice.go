@@ -6,6 +6,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/nazifbara/feature-flag-platform/api/internal/database"
+	"github.com/nazifbara/feature-flag-platform/api/internal/interceptor"
 	"github.com/nazifbara/feature-flag-platform/api/internal/store"
 	"github.com/nazifbara/feature-flag-platform/api/internal/utils"
 	environmentv1 "github.com/nazifbara/feature-flag-platform/gen/go/ffp/environment/v1"
@@ -37,11 +38,21 @@ func envToProto(storedEnv database.Environment) *environmentv1.Environment {
 }
 
 // Create adds an environment with the requested name, normalized and checked
-// by the store, which also gives every existing flag a disabled setting in it.
-// It returns the environment as stored, with its new id. Store errors reach
-// the client as they are, since they're already connect errors meant for it.
+// by the store, which also gives every existing flag a disabled setting in it
+// and logs both in the audit log, as made by the call's actor in the call.
+// Without the actor or request ID it fails as internal. It returns the
+// environment as stored, with its new id. Store errors reach the client as
+// they are, since they're already connect errors meant for it.
 func (s *Service) Create(ctx context.Context, req *environmentv1.CreateRequest) (*environmentv1.CreateResponse, error) {
-	env, err := s.store.CreateEnv(ctx, req.Name)
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	env, err := s.store.CreateEnv(ctx, req.Name, requestID, actor)
 	if err != nil {
 		return nil, err
 	}

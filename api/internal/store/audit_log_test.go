@@ -184,13 +184,14 @@ type auditEntry struct {
 }
 
 // storedAuditEntries reads every audit log entry straight from the table,
-// ordered by environment name, those without one first, then action.
+// ordered by environment name, those without one first, then action, then
+// flag key, those without one first.
 func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 	t.Helper()
 	rows, err := store.db.Query(`
 		SELECT actor_type, actor_id, request_id, environment_id, environment_name, flag_id, flag_key,
 		  flag_old_key, setting_new_enabled, setting_new_fallthrough, action, created_at
-		FROM audit_logs ORDER BY environment_name NULLS FIRST, action`)
+		FROM audit_logs ORDER BY environment_name NULLS FIRST, action, flag_key NULLS FIRST`)
 	if err != nil {
 		t.Fatalf("reading audit logs: %v", err)
 	}
@@ -577,6 +578,149 @@ func TestAuditLogFlagUnarchived(t *testing.T) {
 		}
 		if got := logUnarchiving(c); len(got) != 0 {
 			t.Errorf("%d audit log entries, want 0: %+v", len(got), got)
+		}
+	})
+}
+
+// envCreation is an environment created next to another, for two flags, with
+// the setting of one of them changed from the default, and the actor and
+// request ID to log its creation under.
+type envCreation struct {
+	env                   database.Environment
+	darkMode, newCheckout database.Flag
+	actorID, requestID    uuid.UUID
+}
+
+// setUpEnvCreation sets up an envCreation with a new actor and request, and
+// empties the audit log the store wrote to, so tests see only what the query
+// they call logs.
+func setUpEnvCreation(t *testing.T, store *Store) envCreation {
+	t.Helper()
+	c := envCreation{
+		darkMode:    mustCreateFlag(t, store, "dark-mode"),
+		newCheckout: mustCreateFlag(t, store, "new-checkout"),
+		actorID:     uuid.New(),
+		requestID:   uuid.NewV7(),
+	}
+	mustCreateEnv(t, store, "staging")
+	c.env = mustCreateEnv(t, store, "production")
+	if _, err := store.db.Exec("UPDATE flag_settings SET enabled = true, fallthrough = 0.25 WHERE id = $1",
+		mustSettingID(t, store, c.newCheckout.ID, c.env.ID)); err != nil {
+		t.Fatalf("changing the new-checkout setting: %v", err)
+	}
+	if _, err := store.db.Exec("DELETE FROM audit_logs"); err != nil {
+		t.Fatalf("emptying the audit log: %v", err)
+	}
+	return c
+}
+
+// envEntry is the entry c's creation logs for action, about flag or about
+// none when flag is nil, with the setting values given, stamped createdAt.
+func (c envCreation) envEntry(flag *database.Flag, action string, enabled sql.NullBool, fall sql.NullFloat64, createdAt time.Time) auditEntry {
+	e := auditEntry{
+		ActorType: "user", ActorID: c.actorID, RequestID: c.requestID,
+		EnvironmentID: &c.env.ID, EnvironmentName: sql.NullString{String: c.env.Name, Valid: true},
+		NewEnabled: enabled, NewFallthrough: fall,
+		Action: action, CreatedAt: createdAt,
+	}
+	if flag != nil {
+		e.FlagID = &flag.ID
+		e.FlagKey = sql.NullString{String: flag.Key, Valid: true}
+	}
+	return e
+}
+
+// An environment's creation is logged once, naming it and no flag, as made by
+// the actor in the call, whatever flags there are. Its settings have entries
+// of their own, and other environments have nothing logged.
+func TestAuditLogEnvCreated(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	logCreation := func(c envCreation) []auditEntry {
+		t.Helper()
+		err := store.Queries.AuditLogEnvCreated(ctx, database.AuditLogEnvCreatedParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, EnvironmentID: c.env.ID,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogEnvCreated(): %v", err)
+		}
+		got := storedAuditEntries(t, store)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		return got
+	}
+
+	t.Run("with flags", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpEnvCreation(t, store)
+		got := logCreation(c)
+		want := []auditEntry{c.envEntry(nil, "environment-created", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("without flags", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env, err := store.Queries.CreateEnv(ctx, "production")
+		if err != nil {
+			t.Fatalf("inserting the environment: %v", err)
+		}
+		c := envCreation{env: env, actorID: uuid.New(), requestID: uuid.NewV7()}
+		got := logCreation(c)
+		want := []auditEntry{c.envEntry(nil, "environment-created", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// Each setting a new environment starts with is logged for its flag, as
+// created by the actor in the call, with the values it has, not the defaults,
+// and with nothing about other environments' settings.
+func TestAuditLogSettingsCreatedForEnv(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	t.Run("one entry per flag", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpEnvCreation(t, store)
+		err := store.Queries.AuditLogSettingsCreatedForEnv(ctx, database.AuditLogSettingsCreatedForEnvParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, EnvironmentID: c.env.ID,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogSettingsCreatedForEnv(): %v", err)
+		}
+		got := storedAuditEntries(t, store)
+		if len(got) == 0 {
+			t.Fatalf("no audit log entries, want 2")
+		}
+		// One clock reading for the whole environment.
+		createdAt := got[0].CreatedAt
+		want := []auditEntry{
+			c.envEntry(&c.darkMode, "setting-created", sql.NullBool{Bool: false, Valid: true}, sql.NullFloat64{Float64: 0, Valid: true}, createdAt),
+			c.envEntry(&c.newCheckout, "setting-created", sql.NullBool{Bool: true, Valid: true}, sql.NullFloat64{Float64: 0.25, Valid: true}, createdAt),
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("no flags, no entries", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env, err := store.Queries.CreateEnv(ctx, "production")
+		if err != nil {
+			t.Fatalf("inserting the environment: %v", err)
+		}
+		err = store.Queries.AuditLogSettingsCreatedForEnv(ctx, database.AuditLogSettingsCreatedForEnvParams{
+			ActorType: "user", ActorID: uuid.New(), RequestID: uuid.NewV7(), EnvironmentID: env.ID,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogSettingsCreatedForEnv(): %v", err)
+		}
+		if n := auditLogCount(t, store); n != 0 {
+			t.Errorf("%d audit log entries, want 0", n)
 		}
 	})
 }

@@ -30,8 +30,10 @@ func normalizeEnvName(action, name string) (string, error) {
 }
 
 // CreateEnv adds an environment, with its name normalized by normalizeEnvName,
-// and a disabled setting for every existing flag, in one transaction.
-func (s *Store) CreateEnv(ctx context.Context, name string) (database.Environment, error) {
+// and a disabled setting for every existing flag, in one transaction. The
+// audit log records the environment and each of its settings as created by
+// actor in the call requestID identifies.
+func (s *Store) CreateEnv(ctx context.Context, name string, requestID uuid.UUID, actor *Actor) (database.Environment, error) {
 	name, err := normalizeEnvName("create", name)
 	if err != nil {
 		return database.Environment{}, err
@@ -46,7 +48,23 @@ func (s *Store) CreateEnv(ctx context.Context, name string) (database.Environmen
 			return err
 		}
 		env = e
-		return q.CreateSettingsForEnv(ctx, e.ID)
+		if err := q.CreateSettingsForEnv(ctx, e.ID); err != nil {
+			return err
+		}
+		if err := q.AuditLogEnvCreated(ctx, database.AuditLogEnvCreatedParams{
+			ActorType:     actor.Type,
+			ActorID:       actor.ID,
+			RequestID:     requestID,
+			EnvironmentID: e.ID,
+		}); err != nil {
+			return err
+		}
+		return q.AuditLogSettingsCreatedForEnv(ctx, database.AuditLogSettingsCreatedForEnvParams{
+			ActorType:     actor.Type,
+			ActorID:       actor.ID,
+			RequestID:     requestID,
+			EnvironmentID: e.ID,
+		})
 	})
 	if err != nil {
 		return database.Environment{}, apperr.FromDB(err, "can't create the environment")

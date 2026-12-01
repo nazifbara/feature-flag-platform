@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,7 +116,7 @@ func TestEnvironmentCreation(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
-			got, err := store.CreateEnv(context.Background(), test.name)
+			got, err := store.CreateEnv(context.Background(), test.name, testRequestID, testActor)
 			if test.err != nil {
 				wantConnectErr(t, err, test.err)
 				return
@@ -169,7 +170,7 @@ func TestEnvironmentCreationNormalizesName(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
-			got, err := store.CreateEnv(ctx, test.name)
+			got, err := store.CreateEnv(ctx, test.name, testRequestID, testActor)
 			if err != nil {
 				t.Fatalf("CreateEnv(%q): %v", test.name, err)
 			}
@@ -209,10 +210,10 @@ func TestEnvironmentCreationRejectsDuplicateName(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
-			if _, err := store.CreateEnv(ctx, test.first); err != nil {
+			if _, err := store.CreateEnv(ctx, test.first, testRequestID, testActor); err != nil {
 				t.Fatalf("CreateEnv(%q): %v", test.first, err)
 			}
-			_, err := store.CreateEnv(ctx, test.second)
+			_, err := store.CreateEnv(ctx, test.second, testRequestID, testActor)
 			wantConnectErr(t, err, exists)
 		})
 	}
@@ -220,16 +221,132 @@ func TestEnvironmentCreationRejectsDuplicateName(t *testing.T) {
 	// A different name is still accepted, with its own ID.
 	t.Run("different name accepted", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		first, err := store.CreateEnv(ctx, "production")
+		first, err := store.CreateEnv(ctx, "production", testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("CreateEnv() first call: %v", err)
 		}
-		other, err := store.CreateEnv(ctx, "staging")
+		other, err := store.CreateEnv(ctx, "staging", testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("CreateEnv() different name: %v", err)
 		}
 		if other.ID == first.ID {
 			t.Fatalf("CreateEnv() reused ID %v", first.ID)
+		}
+	})
+}
+
+// A new environment is audit logged once on its own and once per setting it
+// starts with, all as made by the actor in the call, so the log says who
+// created what and in which call.
+func TestCreateEnvLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+	disabled := sql.NullBool{Bool: false, Valid: true}
+	noFallthrough := sql.NullFloat64{Float64: 0, Valid: true}
+
+	// Other environments are set up as testActor, so a request ID of its own
+	// picks out actor's entries.
+	t.Run("the environment and each setting", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		darkMode := mustCreateFlag(t, store, "dark-mode")
+		newCheckout := mustCreateFlag(t, store, "new-checkout")
+		mustCreateEnv(t, store, "staging")
+		before := auditLogCount(t, store)
+		env, err := store.CreateEnv(ctx, " Production ", requestID, actor)
+		if err != nil {
+			t.Fatalf("CreateEnv(): %v", err)
+		}
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		if len(got) != 3 {
+			t.Fatalf("%d audit log entries for the request, want 3: %+v", len(got), got)
+		}
+		c := envCreation{env: env, actorID: actor.ID, requestID: requestID}
+		want := []auditEntry{
+			c.envEntry(nil, "environment-created", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt),
+			c.envEntry(&darkMode, "setting-created", disabled, noFallthrough, got[1].CreatedAt),
+			c.envEntry(&newCheckout, "setting-created", disabled, noFallthrough, got[2].CreatedAt),
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if env.Name != "production" {
+			t.Errorf("CreateEnv().Name = %q, want %q", env.Name, "production")
+		}
+		if n := auditLogCount(t, store); n != before+3 {
+			t.Errorf("%d audit log entries, want %d: other environments were logged again", n, before+3)
+		}
+	})
+
+	t.Run("no flags: the environment only", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env, err := store.CreateEnv(ctx, "production", requestID, actor)
+		if err != nil {
+			t.Fatalf("CreateEnv(): %v", err)
+		}
+		got := storedAuditEntries(t, store)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		c := envCreation{env: env, actorID: actor.ID, requestID: requestID}
+		want := []auditEntry{c.envEntry(nil, "environment-created", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	// Nothing was created, so nobody created anything.
+	t.Run("rejected environment logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateFlag(t, store, "new-checkout")
+		mustCreateEnv(t, store, "production")
+		before := auditLogCount(t, store)
+		for _, name := range []string{"", "   ", "Production"} {
+			if _, err := store.CreateEnv(ctx, name, requestID, actor); err == nil {
+				t.Fatalf("CreateEnv(%q) = nil error, want it rejected", name)
+			}
+			if got := auditLogCount(t, store); got != before {
+				t.Fatalf("%d audit log entries after CreateEnv(%q), want %d", got, name, before)
+			}
+		}
+	})
+
+	t.Run("failed settings log nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateFlag(t, store, "new-checkout")
+		before := auditLogCount(t, store)
+		rejectNewFlagSettings(t, store)
+		if _, err := store.CreateEnv(ctx, "production", requestID, actor); err == nil {
+			t.Fatal("CreateEnv() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	// An environment nobody is on record as creating doesn't get created.
+	t.Run("failed audit log undoes the environment", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateFlag(t, store, "new-checkout")
+		settingsBefore := flagSettingCount(t, store)
+		rejectNewAuditLogs(t, store)
+		got, err := store.CreateEnv(ctx, "production", requestID, actor)
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the environment"))
+		if diff := cmp.Diff(database.Environment{}, got); diff != "" {
+			t.Fatalf("returned an environment on error (-want +got):\n%s", diff)
+		}
+		if n := envCount(t, store); n != 0 {
+			t.Errorf("%d environments after a failed audit log, want 0", n)
+		}
+		if n := flagSettingCount(t, store); n != settingsBefore {
+			t.Errorf("%d flag settings after a failed audit log, want %d", n, settingsBefore)
 		}
 	})
 }
@@ -242,7 +359,7 @@ func TestGetEnv(t *testing.T) {
 	// any row is caught.
 	created := make(map[string]database.Environment)
 	for _, name := range []string{"development", "staging", "production"} {
-		env, err := store.CreateEnv(ctx, name)
+		env, err := store.CreateEnv(ctx, name, testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("CreateEnv(%q): %v", name, err)
 		}
@@ -263,7 +380,7 @@ func TestGetEnv(t *testing.T) {
 
 	// The name comes back as it was stored, trimmed and lowercased.
 	t.Run("returns the normalized name", func(t *testing.T) {
-		env, err := store.CreateEnv(ctx, "  QA  ")
+		env, err := store.CreateEnv(ctx, "  QA  ", testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("CreateEnv(): %v", err)
 		}
@@ -289,7 +406,7 @@ func TestGetEnv(t *testing.T) {
 		wantConnectErr(t, err, notFound)
 	})
 	t.Run("deleted environment is not found", func(t *testing.T) {
-		env, err := store.CreateEnv(ctx, "temporary")
+		env, err := store.CreateEnv(ctx, "temporary", testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("CreateEnv(): %v", err)
 		}
@@ -303,7 +420,7 @@ func TestGetEnv(t *testing.T) {
 // surface as errors with a matching code, never as an empty environment.
 func TestGetEnvReportsNonDBErrors(t *testing.T) {
 	store := newTestStore(t)
-	env, err := store.CreateEnv(context.Background(), "production")
+	env, err := store.CreateEnv(context.Background(), "production", testRequestID, testActor)
 	if err != nil {
 		t.Fatalf("CreateEnv(): %v", err)
 	}
@@ -366,7 +483,7 @@ func TestListEnvs(t *testing.T) {
 
 	t.Run("one environment", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		env, err := store.CreateEnv(ctx, "production")
+		env, err := store.CreateEnv(ctx, "production", testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("CreateEnv(): %v", err)
 		}
@@ -385,7 +502,7 @@ func TestListEnvs(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		var want []database.Environment
 		for _, name := range []string{"staging", "production", "development", "qa", "demo"} {
-			env, err := store.CreateEnv(ctx, name)
+			env, err := store.CreateEnv(ctx, name, testRequestID, testActor)
 			if err != nil {
 				t.Fatalf("CreateEnv(%q): %v", name, err)
 			}
@@ -439,7 +556,7 @@ func TestListEnvs(t *testing.T) {
 			"development": base.Add(time.Hour),
 		}
 		for _, name := range []string{"production", "staging", "development"} {
-			env, err := store.CreateEnv(ctx, name)
+			env, err := store.CreateEnv(ctx, name, testRequestID, testActor)
 			if err != nil {
 				t.Fatalf("CreateEnv(%q): %v", name, err)
 			}
@@ -464,7 +581,7 @@ func TestListEnvs(t *testing.T) {
 	t.Run("returns normalized names", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		for _, name := range []string{"  Production ", "STAGING"} {
-			if _, err := store.CreateEnv(ctx, name); err != nil {
+			if _, err := store.CreateEnv(ctx, name, testRequestID, testActor); err != nil {
 				t.Fatalf("CreateEnv(%q): %v", name, err)
 			}
 		}
@@ -485,14 +602,14 @@ func TestListEnvs(t *testing.T) {
 	// show up.
 	t.Run("only committed environments", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		env, err := store.CreateEnv(ctx, "production")
+		env, err := store.CreateEnv(ctx, "production", testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("CreateEnv(): %v", err)
 		}
-		if _, err := store.CreateEnv(ctx, "PRODUCTION"); err == nil {
+		if _, err := store.CreateEnv(ctx, "PRODUCTION", testRequestID, testActor); err == nil {
 			t.Fatal("CreateEnv() duplicate = nil error, want AlreadyExists")
 		}
-		if _, err := store.CreateEnv(ctx, "   "); err == nil {
+		if _, err := store.CreateEnv(ctx, "   ", testRequestID, testActor); err == nil {
 			t.Fatal("CreateEnv() blank = nil error, want InvalidArgument")
 		}
 		errBoom := errors.New("boom")
@@ -703,7 +820,7 @@ func TestListEnvsPages(t *testing.T) {
 
 func TestListEnvsReportsErrors(t *testing.T) {
 	store := newTestStore(t)
-	if _, err := store.CreateEnv(context.Background(), "production"); err != nil {
+	if _, err := store.CreateEnv(context.Background(), "production", testRequestID, testActor); err != nil {
 		t.Fatalf("CreateEnv(): %v", err)
 	}
 
@@ -751,7 +868,7 @@ func TestListEnvsReportsErrors(t *testing.T) {
 // mustCreateEnv creates an environment or fails the test.
 func mustCreateEnv(t *testing.T, store *Store, name string) database.Environment {
 	t.Helper()
-	env, err := store.CreateEnv(context.Background(), name)
+	env, err := store.CreateEnv(context.Background(), name, testRequestID, testActor)
 	if err != nil {
 		t.Fatalf("CreateEnv(%q): %v", name, err)
 	}

@@ -28,6 +28,13 @@ import (
 // TestMain runs the tests while holding testutil.DBLock.
 func TestMain(m *testing.M) { testutil.Main(m) }
 
+// testActor and testRequestID are who the tests set environments up as and in
+// which call, where that doesn't matter.
+var (
+	testActor     = &store.Actor{Type: "user", ID: uuid.New()}
+	testRequestID = uuid.NewV7()
+)
+
 // newClient serves a Service backed by the store at dbURL through a real
 // connect server, with the actor, request ID and validation interceptors in
 // front of it in the server's order, and returns a client for it.
@@ -254,7 +261,7 @@ func TestCreateLogsAudit(t *testing.T) {
 	}
 	client := newClient(t, os.Getenv("TEST_DB_URL"))
 	testutil.ResetDB(t, db)
-	if _, err := st.CreateEnv(context.Background(), "production"); err != nil {
+	if _, err := st.CreateEnv(context.Background(), "production", testRequestID, testActor); err != nil {
 		t.Fatalf("CreateEnv(): %v", err)
 	}
 
@@ -270,7 +277,7 @@ func TestCreateLogsAudit(t *testing.T) {
 	}
 	rows, err := db.Query(`
 		SELECT actor_type, actor_id, request_id, flag_id, action, environment_name
-		FROM audit_logs ORDER BY environment_name NULLS FIRST`)
+		FROM audit_logs WHERE request_id = $1 ORDER BY environment_name NULLS FIRST`, requestID)
 	if err != nil {
 		t.Fatalf("reading audit logs: %v", err)
 	}
