@@ -403,3 +403,54 @@ func TestAuditLogFlagUpdated(t *testing.T) {
 		}
 	})
 }
+
+// A deletion is logged once, in no environment, with the flag's id and key as
+// passed in, as made by the actor in the call, whatever environments there
+// were. Its settings and other flags have nothing logged.
+func TestAuditLogFlagDeleted(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// logDeletion deletes c's flag, as DeleteFlag does before logging, logs it
+	// and returns the entries, failing unless there's exactly one.
+	logDeletion := func(c flagCreation) []auditEntry {
+		t.Helper()
+		if _, err := store.db.Exec("DELETE FROM flags WHERE id = $1", c.flag.ID); err != nil {
+			t.Fatalf("deleting the flag: %v", err)
+		}
+		err := store.Queries.AuditLogFlagDeleted(ctx, database.AuditLogFlagDeletedParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, FlagID: c.flag.ID, FlagKey: c.flag.Key,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogFlagDeleted(): %v", err)
+		}
+		got := storedAuditEntries(t, store)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		return got
+	}
+
+	t.Run("with environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpFlagCreation(t, store)
+		got := logDeletion(c)
+		want := []auditEntry{c.entry(nil, "flag-deleted", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("without environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag, err := store.Queries.CreateFlag(ctx, database.CreateFlagParams{Key: "new-checkout", Salt: "salt"})
+		if err != nil {
+			t.Fatalf("inserting the flag: %v", err)
+		}
+		c := flagCreation{flag: flag, actorID: uuid.New(), requestID: uuid.NewV7()}
+		got := logDeletion(c)
+		want := []auditEntry{c.entry(nil, "flag-deleted", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+}

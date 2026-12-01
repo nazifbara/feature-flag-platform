@@ -101,16 +101,25 @@ func (s *Service) Get(ctx context.Context, req *flagv1.GetRequest) (*flagv1.GetR
 }
 
 // Delete removes the flag with the requested id, which the store does with its
-// settings in every environment, logging the deletion there, and returns the
-// flag as it was. As in Update, the proto's rules reject an id that isn't a
-// UUID, and parsing it again guards against a caller without them. An id no
-// flag has gives NotFound.
+// settings in every environment, logging the deletion there and in the audit
+// log, as made by the call's actor in the call, and returns the flag as it
+// was. Without the actor or request ID it fails as internal. As in Update, the
+// proto's rules reject an id that isn't a UUID, and parsing it again guards
+// against a caller without them. An id no flag has gives NotFound.
 func (s *Service) Delete(ctx context.Context, req *flagv1.DeleteRequest) (*flagv1.DeleteResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
 	flagID, err := utils.ParseID(req.Id, "flag")
 	if err != nil {
 		return nil, err
 	}
-	deletedFlag, err := s.store.DeleteFlag(ctx, flagID)
+	deletedFlag, err := s.store.DeleteFlag(ctx, flagID, requestID, actor)
 	if err != nil {
 		return nil, err
 	}

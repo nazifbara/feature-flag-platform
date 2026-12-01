@@ -91,3 +91,27 @@ SELECT
     clock_timestamp()
 FROM flags AS f
 WHERE f.id = sqlc.arg('flag_id');
+
+-- name: AuditLogFlagDeleted :exec
+-- Logs a flag's deletion once, as made by the actor in the call, whatever
+-- environments there were. The flag is gone by then, so its id and key are
+-- passed in. Its settings go with it without entries of their own.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    flag_id,
+    flag_key,
+    action,
+    created_at
+) VALUES (
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    sqlc.arg('flag_id')::uuid,
+    sqlc.arg('flag_key')::varchar,
+    'flag-deleted',
+    clock_timestamp()
+);

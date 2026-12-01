@@ -168,8 +168,9 @@ func (s *Store) UpdateFlag(ctx context.Context, id uuid.UUID, key string, reques
 
 // DeleteFlag deletes the flag with the given id, along with its settings in
 // every environment, whose versions it bumps and whose change logs record it,
-// and returns the flag as it was.
-func (s *Store) DeleteFlag(ctx context.Context, id uuid.UUID) (database.Flag, error) {
+// and returns the flag as it was. The audit log records the deletion as made
+// by actor in the call requestID identifies.
+func (s *Store) DeleteFlag(ctx context.Context, id, requestID uuid.UUID, actor *Actor) (database.Flag, error) {
 	var flag database.Flag
 	err := s.ExecTx(ctx, func(q *database.Queries) error {
 		if err := q.LockFlagEnvMatrix(ctx); err != nil {
@@ -182,6 +183,15 @@ func (s *Store) DeleteFlag(ctx context.Context, id uuid.UUID) (database.Flag, er
 		flag = f
 		if err := q.IncrementAllEnvVersions(ctx); err != nil {
 			return err
+		}
+		if err := q.AuditLogFlagDeleted(ctx, database.AuditLogFlagDeletedParams{
+			ActorType: actor.Type,
+			ActorID:   actor.ID,
+			RequestID: requestID,
+			FlagKey:   f.Key,
+			FlagID:    f.ID,
+		}); err != nil {
+			return connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
 		}
 		return q.ChangeLogFlagDeleted(ctx, f.Key)
 	})

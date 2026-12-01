@@ -129,7 +129,7 @@ func TestFlagSettingsDeletedWithOwner(t *testing.T) {
 
 	t.Run("deleting a flag", func(t *testing.T) {
 		flag, otherFlag, _, _ := setup(t)
-		if _, err := store.DeleteFlag(ctx, flag.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, flag.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		if n := countWhere(t, "flag_id", flag.ID); n != 0 {
@@ -1076,7 +1076,7 @@ func TestListSettingsByEnv(t *testing.T) {
 		env := mustCreateEnv(t, store, "production")
 		a := mustCreateFlag(t, store, "a")
 		mustCreateFlag(t, store, "b")
-		if _, err := store.DeleteFlag(ctx, a.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, a.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		if diff := cmp.Diff([]string{"b"}, keys(list(t, env.ID))); diff != "" {
@@ -1365,7 +1365,7 @@ func TestSettingForEveryPair(t *testing.T) {
 		t.Fatalf("%d flag settings, want 4", n)
 	}
 
-	if _, err := store.DeleteFlag(ctx, a.ID); err != nil {
+	if _, err := store.DeleteFlag(ctx, a.ID, testRequestID, testActor); err != nil {
 		t.Fatalf("DeleteFlag(): %v", err)
 	}
 	wantSettingForEveryPair(t, store)
@@ -1562,7 +1562,7 @@ func TestWritesWaitForMatrixLock(t *testing.T) {
 			return err
 		},
 		"DeleteFlag": func(flag database.Flag, _ database.Environment) error {
-			_, err := store.DeleteFlag(ctx, flag.ID)
+			_, err := store.DeleteFlag(ctx, flag.ID, testRequestID, testActor)
 			return err
 		},
 		"DeleteEnv": func(_ database.Flag, env database.Environment) error {
@@ -1646,7 +1646,7 @@ func TestWritesCanceledWhileWaitingForMatrixLock(t *testing.T) {
 			return err
 		}, "can't update the flag"},
 		"DeleteFlag": {func(ctx context.Context, f fixture) error {
-			_, err := store.DeleteFlag(ctx, f.flag.ID)
+			_, err := store.DeleteFlag(ctx, f.flag.ID, testRequestID, testActor)
 			return err
 		}, "can't delete the flag"},
 		"UpdateFlagSetting": {func(ctx context.Context, f fixture) error {
@@ -1711,7 +1711,7 @@ func TestDeleteFlagAndDeleteEnvRacing(t *testing.T) {
 
 		errs := make(chan error, 2)
 		go func() {
-			_, err := store.DeleteFlag(ctx, flag.ID)
+			_, err := store.DeleteFlag(ctx, flag.ID, testRequestID, testActor)
 			errs <- err
 		}()
 		go func() {
@@ -2173,7 +2173,7 @@ func TestUpdateFlagSettingWhileOwnerIsDeleted(t *testing.T) {
 
 	tests := map[string]func(flag database.Flag, env database.Environment) error{
 		"DeleteFlag": func(flag database.Flag, _ database.Environment) error {
-			_, err := store.DeleteFlag(ctx, flag.ID)
+			_, err := store.DeleteFlag(ctx, flag.ID, testRequestID, testActor)
 			return err
 		},
 		"DeleteEnv": func(_ database.Flag, env database.Environment) error {

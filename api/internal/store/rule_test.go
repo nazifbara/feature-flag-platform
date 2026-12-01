@@ -1202,7 +1202,7 @@ func TestCreateRuleWhileOwnerIsDeleted(t *testing.T) {
 
 	tests := map[string]func(setting database.FlagSetting) error{
 		"DeleteFlag": func(setting database.FlagSetting) error {
-			_, err := store.DeleteFlag(ctx, setting.FlagID)
+			_, err := store.DeleteFlag(ctx, setting.FlagID, testRequestID, testActor)
 			return err
 		},
 		"DeleteEnv": func(setting database.FlagSetting) error {
@@ -1538,7 +1538,7 @@ func TestRuleWritesWhileOwnerIsDeleted(t *testing.T) {
 
 	owners := map[string]func(setting database.FlagSetting) error{
 		"DeleteFlag": func(setting database.FlagSetting) error {
-			_, err := store.DeleteFlag(ctx, setting.FlagID)
+			_, err := store.DeleteFlag(ctx, setting.FlagID, testRequestID, testActor)
 			return err
 		},
 		"DeleteEnv": func(setting database.FlagSetting) error {
@@ -2697,7 +2697,7 @@ func TestRulesDeletedWithOwner(t *testing.T) {
 
 	t.Run("deleting a flag", func(t *testing.T) {
 		setting, kept := setup(t)
-		if _, err := store.DeleteFlag(ctx, setting.FlagID); err != nil {
+		if _, err := store.DeleteFlag(ctx, setting.FlagID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		wantOnly(t, kept)
@@ -2890,7 +2890,7 @@ func TestGetRule(t *testing.T) {
 	t.Run("rule of a deleted flag", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
-		if _, err := store.DeleteFlag(ctx, setting.FlagID); err != nil {
+		if _, err := store.DeleteFlag(ctx, setting.FlagID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		_, err := store.GetRule(ctx, rule.ID)
@@ -3114,7 +3114,7 @@ func TestListRulesBySetting(t *testing.T) {
 	// then not found rather than a setting without rules.
 	owners := map[string]func(setting database.FlagSetting) error{
 		"flag": func(setting database.FlagSetting) error {
-			_, err := store.DeleteFlag(ctx, setting.FlagID)
+			_, err := store.DeleteFlag(ctx, setting.FlagID, testRequestID, testActor)
 			return err
 		},
 		"environment": func(setting database.FlagSetting) error {
@@ -3416,7 +3416,7 @@ func TestDeleteRule(t *testing.T) {
 	t.Run("rule of a deleted flag", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := create(t, setting.ID, 0)
-		if _, err := store.DeleteFlag(ctx, setting.FlagID); err != nil {
+		if _, err := store.DeleteFlag(ctx, setting.FlagID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		_, err := store.DeleteRule(ctx, rule.ID)
@@ -4156,7 +4156,7 @@ func TestCountRulesBySetting(t *testing.T) {
 	t.Run("zero once the flag is deleted", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		create(t, setting.ID, 0)
-		if _, err := store.DeleteFlag(ctx, setting.FlagID); err != nil {
+		if _, err := store.DeleteFlag(ctx, setting.FlagID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		wantCount(t, setting.ID, 0)

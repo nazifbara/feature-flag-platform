@@ -1839,7 +1839,7 @@ func TestDeleteFlag(t *testing.T) {
 	t.Run("deletes and returns the flag as it was", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
-		got, err := store.DeleteFlag(ctx, f.ID)
+		got, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
@@ -1858,7 +1858,7 @@ func TestDeleteFlag(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
-		got, err := store.DeleteFlag(ctx, f.ID)
+		got, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
@@ -1872,7 +1872,7 @@ func TestDeleteFlag(t *testing.T) {
 		a := mustCreateFlag(t, store, "a")
 		b := mustCreateFlag(t, store, "b")
 		c := mustCreateFlag(t, store, "c")
-		if _, err := store.DeleteFlag(ctx, b.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, b.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		if n := flagCount(t, store); n != 2 {
@@ -1900,7 +1900,7 @@ func TestDeleteFlag(t *testing.T) {
 		for i, e := range envs {
 			envs[i] = mustGetEnv(t, store, e.ID)
 		}
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		for _, e := range envs {
@@ -1927,10 +1927,10 @@ func TestDeleteFlag(t *testing.T) {
 	t.Run("deleting twice is not found", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag() first call: %v", err)
 		}
-		got, err := store.DeleteFlag(ctx, f.ID)
+		got, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor)
 		wantConnectErr(t, err, notFound)
 		if got != (database.Flag{}) {
 			t.Fatalf("DeleteFlag() = %+v on error, want the zero Flag", got)
@@ -1943,7 +1943,7 @@ func TestDeleteFlag(t *testing.T) {
 		env := mustCreateEnv(t, store, "production")
 		// An environment's ID never matches a flag.
 		for _, id := range []uuid.UUID{uuid.New(), uuid.Nil(), env.ID} {
-			got, err := store.DeleteFlag(ctx, id)
+			got, err := store.DeleteFlag(ctx, id, testRequestID, testActor)
 			wantConnectErr(t, err, notFound)
 			if got != (database.Flag{}) {
 				t.Fatalf("DeleteFlag(%v) = %+v on error, want the zero Flag", id, got)
@@ -1961,7 +1961,7 @@ func TestDeleteFlag(t *testing.T) {
 		old := mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
 		oldSetting := mustUpdateFlagSetting(t, store, pairSetting{FlagID: old.ID, EnvironmentID: env.ID, Enabled: true})
-		if _, err := store.DeleteFlag(ctx, old.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, old.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		reborn := mustCreateFlag(t, store, "New-Checkout")
@@ -2027,7 +2027,7 @@ func TestDeleteFlagBumpsEnvVersions(t *testing.T) {
 		if before[0].Version == before[1].Version {
 			t.Fatalf("both environments at version %d, want them to differ", before[0].Version)
 		}
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		for _, env := range before {
@@ -2049,12 +2049,12 @@ func TestDeleteFlagBumpsEnvVersions(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		want := mustGetEnv(t, store, env.ID)
 		for _, id := range []uuid.UUID{f.ID, uuid.New(), uuid.Nil()} {
-			_, err := store.DeleteFlag(ctx, id)
+			_, err := store.DeleteFlag(ctx, id, testRequestID, testActor)
 			wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't delete the flag"))
 			if diff := cmp.Diff(want, mustGetEnv(t, store, env.ID)); diff != "" {
 				t.Fatalf("environment changed (-want +got):\n%s", diff)
@@ -2075,7 +2075,7 @@ func TestDeleteFlagBumpsEnvVersions(t *testing.T) {
 		errs := make(chan error, racers)
 		for _, f := range flags {
 			go func() {
-				_, err := store.DeleteFlag(ctx, f.ID)
+				_, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor)
 				errs <- err
 			}()
 		}
@@ -2092,7 +2092,7 @@ func TestDeleteFlagBumpsEnvVersions(t *testing.T) {
 	t.Run("no environments to bump", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 	})
@@ -2104,7 +2104,7 @@ func TestDeleteFlagBumpsEnvVersions(t *testing.T) {
 		env := mustCreateEnv(t, store, "production")
 		s := mustUpdateFlagSetting(t, store, pairSetting{FlagID: f.ID, EnvironmentID: env.ID, Fallthrough: 0.5})
 		rejectEnvBumps(t, store)
-		got, err := store.DeleteFlag(ctx, f.ID)
+		got, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't delete the flag"))
 		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
 			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
@@ -2131,7 +2131,7 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 		mustCreateFlag(t, store, "dark-mode")
 		newer := mustCreateEnv(t, store, "production")
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		var want []database.ChangeLog
@@ -2163,7 +2163,7 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 			mustCreateEnv(t, store, name)
 		}
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		logs := storedChangeLogsFor(t, store, "flag-deleted")
@@ -2184,7 +2184,7 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 		mustCreateFlag(t, store, "dark-mode")
 		f := mustCreateFlag(t, store, "new-checkout")
 		before := changeLogCount(t, store)
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		if got, want := changeLogCount(t, store), before+1; got != want {
@@ -2202,7 +2202,7 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
 		before := changeLogCount(t, store)
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		if got, want := changeLogCount(t, store), before+1; got != want {
@@ -2213,7 +2213,7 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 	t.Run("no environments to log", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		if n := changeLogCount(t, store); n != 0 {
@@ -2235,7 +2235,7 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 		errs := make(chan error, racers)
 		for _, f := range flags {
 			go func() {
-				_, err := store.DeleteFlag(ctx, f.ID)
+				_, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor)
 				errs <- err
 			}()
 		}
@@ -2265,12 +2265,12 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		mustCreateEnv(t, store, "production")
 		f := mustCreateFlag(t, store, "new-checkout")
-		if _, err := store.DeleteFlag(ctx, f.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		before := changeLogCount(t, store)
 		for _, id := range []uuid.UUID{f.ID, uuid.New(), uuid.Nil()} {
-			_, err := store.DeleteFlag(ctx, id)
+			_, err := store.DeleteFlag(ctx, id, testRequestID, testActor)
 			wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't delete the flag"))
 			if got := changeLogCount(t, store); got != before {
 				t.Fatalf("%d entries after deleting %v, want %d", got, id, before)
@@ -2283,7 +2283,7 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 		f := mustCreateFlag(t, store, "new-checkout")
 		mustCreateEnv(t, store, "production")
 		rejectEnvBumps(t, store)
-		if _, err := store.DeleteFlag(ctx, f.ID); err == nil {
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err == nil {
 			t.Fatal("DeleteFlag() = nil error, want it to fail")
 		}
 		if n := len(storedChangeLogsFor(t, store, "flag-deleted")); n != 0 {
@@ -2300,7 +2300,7 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 		s := mustUpdateFlagSetting(t, store, pairSetting{FlagID: f.ID, EnvironmentID: env.ID, Fallthrough: 0.5})
 		before := mustGetEnv(t, store, env.ID)
 		rejectNewChangeLogs(t, store)
-		got, err := store.DeleteFlag(ctx, f.ID)
+		got, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't delete the flag"))
 		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
 			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
@@ -2313,6 +2313,135 @@ func TestDeleteFlagLogsChange(t *testing.T) {
 		}
 		if diff := cmp.Diff(before, mustGetEnv(t, store, env.ID)); diff != "" {
 			t.Errorf("environment changed after a failed log (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// A deletion is audit logged once, with the flag's id and key as they were, as
+// made by the actor in the call, so the log says who deleted which flag after
+// it's gone.
+func TestDeleteFlagLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+
+	// Other flags are set up as testActor, so a request ID of its own picks
+	// out actor's entries.
+	t.Run("one entry for the deletion", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "production")
+		mustCreateEnv(t, store, "staging")
+		mustCreateFlag(t, store, "dark-mode")
+		f := mustCreateFlag(t, store, "new-checkout")
+		before := auditLogCount(t, store)
+		if _, err := store.DeleteFlag(ctx, f.ID, requestID, actor); err != nil {
+			t.Fatalf("DeleteFlag(): %v", err)
+		}
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		want := []auditEntry{{
+			ActorType: "user", ActorID: actor.ID, RequestID: requestID,
+			FlagID:  &f.ID,
+			FlagKey: sql.NullString{String: "new-checkout", Valid: true},
+			Action:  "flag-deleted", CreatedAt: got[0].CreatedAt,
+		}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: other flags or the settings were logged", n, before+1)
+		}
+	})
+
+	// A renamed flag is logged under the key it had when deleted, not the one
+	// it was created with.
+	t.Run("logs the key at deletion", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		f := mustCreateFlag(t, store, "new-checkout")
+		if _, err := store.UpdateFlag(ctx, f.ID, "checkout-v2", testRequestID, testActor); err != nil {
+			t.Fatalf("UpdateFlag(): %v", err)
+		}
+		if _, err := store.DeleteFlag(ctx, f.ID, requestID, actor); err != nil {
+			t.Fatalf("DeleteFlag(): %v", err)
+		}
+		var keys []string
+		for _, e := range storedAuditEntries(t, store) {
+			if e.Action == "flag-deleted" {
+				keys = append(keys, e.FlagKey.String)
+			}
+		}
+		if want := []string{"checkout-v2"}; !slices.Equal(keys, want) {
+			t.Errorf("deleted keys logged = %q, want %q", keys, want)
+		}
+	})
+
+	// Nothing was deleted, so nobody deleted anything.
+	t.Run("not found logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "production")
+		f := mustCreateFlag(t, store, "new-checkout")
+		if _, err := store.DeleteFlag(ctx, f.ID, testRequestID, testActor); err != nil {
+			t.Fatalf("DeleteFlag(): %v", err)
+		}
+		before := auditLogCount(t, store)
+		for _, id := range []uuid.UUID{f.ID, uuid.New(), uuid.Nil()} {
+			_, err := store.DeleteFlag(ctx, id, requestID, actor)
+			wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't delete the flag"))
+			if got := auditLogCount(t, store); got != before {
+				t.Fatalf("%d audit log entries after deleting %v, want %d", got, id, before)
+			}
+		}
+	})
+
+	t.Run("failed change log logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "production")
+		f := mustCreateFlag(t, store, "new-checkout")
+		before := auditLogCount(t, store)
+		rejectNewChangeLogs(t, store)
+		if _, err := store.DeleteFlag(ctx, f.ID, requestID, actor); err == nil {
+			t.Fatal("DeleteFlag() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	// A deletion nobody is on record as making doesn't happen. It fails like
+	// any other write the store can't make, so the client is told what failed.
+	t.Run("failed audit log keeps the flag and its settings", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env := mustCreateEnv(t, store, "production")
+		f := mustCreateFlag(t, store, "new-checkout")
+		s := mustUpdateFlagSetting(t, store, pairSetting{FlagID: f.ID, EnvironmentID: env.ID, Fallthrough: 0.5})
+		before := mustGetEnv(t, store, env.ID)
+		changeLogsBefore := changeLogCount(t, store)
+		rejectNewAuditLogs(t, store)
+		got, err := store.DeleteFlag(ctx, f.ID, requestID, actor)
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't delete the flag"))
+		if diff := cmp.Diff(database.Flag{}, got); diff != "" {
+			t.Fatalf("returned a flag on error (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(f, storedFlag(t, store, f.ID)); diff != "" {
+			t.Errorf("flag changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(s, storedFlagSetting(t, store, s.ID)); diff != "" {
+			t.Errorf("setting changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(before, mustGetEnv(t, store, env.ID)); diff != "" {
+			t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if n := changeLogCount(t, store); n != changeLogsBefore {
+			t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
 		}
 	})
 }
@@ -2341,7 +2470,7 @@ func TestDeleteFlagReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.DeleteFlag(test.ctx, f.ID)
+			got, err := store.DeleteFlag(test.ctx, f.ID, testRequestID, testActor)
 			wantConnectErr(t, err, test.want)
 			if got != (database.Flag{}) {
 				t.Fatalf("DeleteFlag() = %+v on error, want the zero Flag", got)
@@ -2357,7 +2486,7 @@ func TestDeleteFlagReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.DeleteFlag(context.Background(), f.ID)
+		got, err := store.DeleteFlag(context.Background(), f.ID, testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't delete the flag"))
 		if got != (database.Flag{}) {
 			t.Fatalf("DeleteFlag() = %+v on error, want the zero Flag", got)
@@ -2431,7 +2560,7 @@ func TestListFlags(t *testing.T) {
 		mustCreateFlag(t, store, "a")
 		b := mustCreateFlag(t, store, "b")
 		mustCreateFlag(t, store, "c")
-		if _, err := store.DeleteFlag(ctx, b.ID); err != nil {
+		if _, err := store.DeleteFlag(ctx, b.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		if diff := cmp.Diff([]string{"a", "c"}, keysOf(list(t))); diff != "" {
@@ -2572,7 +2701,7 @@ func TestListFlagsPages(t *testing.T) {
 		mustCreateFlag(t, store, "a")
 		b := mustCreateFlag(t, store, "b")
 		mustCreateFlag(t, store, "c")
-		if _, err := store.DeleteFlag(context.Background(), b.ID); err != nil {
+		if _, err := store.DeleteFlag(context.Background(), b.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
 		got, _ := listPage(t, store, &FlagsCursor{Key: "b"})
@@ -2745,7 +2874,7 @@ func TestArchiveFlag(t *testing.T) {
 		t.Run(name+" not found", func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			gone := mustCreateFlag(t, store, "new-checkout")
-			if _, err := store.DeleteFlag(ctx, gone.ID); err != nil {
+			if _, err := store.DeleteFlag(ctx, gone.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("DeleteFlag(): %v", err)
 			}
 			for _, id := range []uuid.UUID{gone.ID, uuid.New(), uuid.Nil()} {
