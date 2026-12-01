@@ -76,16 +76,27 @@ func (s *Service) Get(ctx context.Context, req *environmentv1.GetRequest) (*envi
 }
 
 // Update gives the environment with the requested id the requested name,
-// normalized and checked by the store as in Create, and returns the
-// environment as stored. As in Get, the proto's rules reject an id that isn't
-// a UUID, and parsing it again guards against a caller without them. An id no
-// environment has gives NotFound.
+// normalized and checked by the store as in Create, which also logs the rename
+// in the audit log, as made by the call's actor in the call, and returns the
+// environment as stored. Without the actor or request ID it fails as internal.
+// As in Get, the proto's rules reject an id that isn't a UUID, and parsing it
+// again guards against a caller without them. An id no environment has gives
+// NotFound.
 func (s *Service) Update(ctx context.Context, req *environmentv1.UpdateRequest) (*environmentv1.UpdateResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	envID, err := utils.ParseID(req.Id, "environment")
 	if err != nil {
 		return nil, err
 	}
-	env, err := s.store.UpdateEnv(ctx, envID, req.Name)
+	env, err := s.store.UpdateEnv(ctx, envID, requestID, actor, req.Name)
 	if err != nil {
 		return nil, err
 	}

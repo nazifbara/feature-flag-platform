@@ -235,3 +235,31 @@ INNER JOIN environments AS e ON fs.environment_id = e.id
 INNER JOIN flags AS f ON fs.flag_id = f.id
 CROSS JOIN now
 WHERE fs.environment_id = sqlc.arg('environment_id');
+
+-- name: AuditLogEnvRenamed :exec
+-- Logs an environment's rename once, next to the name it replaced, as made by
+-- the actor in the call. It reads the new name, so it runs after the
+-- environment is updated; the old name is gone by then, so it's passed in.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    environment_id,
+    environment_old_name,
+    environment_name,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    e.id,
+    sqlc.arg('old_name')::varchar,
+    e.name,
+    'environment-renamed',
+    clock_timestamp()
+FROM environments AS e
+WHERE e.id = sqlc.arg('environment_id');

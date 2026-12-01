@@ -169,18 +169,19 @@ func TestAuditLogsTableRejectsUnknownActorsAndActions(t *testing.T) {
 
 // auditEntry is what an audit log entry says, apart from its id.
 type auditEntry struct {
-	ActorType       string
-	ActorID         uuid.UUID
-	RequestID       uuid.UUID
-	EnvironmentID   *uuid.UUID
-	EnvironmentName sql.NullString
-	FlagID          *uuid.UUID
-	FlagKey         sql.NullString
-	FlagOldKey      sql.NullString
-	NewEnabled      sql.NullBool
-	NewFallthrough  sql.NullFloat64
-	Action          string
-	CreatedAt       time.Time
+	ActorType          string
+	ActorID            uuid.UUID
+	RequestID          uuid.UUID
+	EnvironmentID      *uuid.UUID
+	EnvironmentName    sql.NullString
+	EnvironmentOldName sql.NullString
+	FlagID             *uuid.UUID
+	FlagKey            sql.NullString
+	FlagOldKey         sql.NullString
+	NewEnabled         sql.NullBool
+	NewFallthrough     sql.NullFloat64
+	Action             string
+	CreatedAt          time.Time
 }
 
 // storedAuditEntries reads every audit log entry straight from the table,
@@ -189,7 +190,7 @@ type auditEntry struct {
 func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 	t.Helper()
 	rows, err := store.db.Query(`
-		SELECT actor_type, actor_id, request_id, environment_id, environment_name, flag_id, flag_key,
+		SELECT actor_type, actor_id, request_id, environment_id, environment_name, environment_old_name, flag_id, flag_key,
 		  flag_old_key, setting_new_enabled, setting_new_fallthrough, action, created_at
 		FROM audit_logs ORDER BY environment_name NULLS FIRST, action, flag_key NULLS FIRST`)
 	if err != nil {
@@ -199,7 +200,7 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 	var entries []auditEntry
 	for rows.Next() {
 		var e auditEntry
-		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.EnvironmentName, &e.FlagID, &e.FlagKey,
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.EnvironmentName, &e.EnvironmentOldName, &e.FlagID, &e.FlagKey,
 			&e.FlagOldKey, &e.NewEnabled, &e.NewFallthrough, &e.Action, &e.CreatedAt); err != nil {
 			t.Fatalf("reading audit logs: %v", err)
 		}
@@ -723,4 +724,34 @@ func TestAuditLogSettingsCreatedForEnv(t *testing.T) {
 			t.Errorf("%d audit log entries, want 0", n)
 		}
 	})
+}
+
+// A rename is logged once, naming the environment and no flag, with the new
+// name read from it next to the old one passed in, as made by the actor in the
+// call. Other environments have nothing logged.
+func TestAuditLogEnvRenamed(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	c := setUpEnvCreation(t, store)
+	if _, err := store.db.Exec("UPDATE environments SET name = 'qa' WHERE id = $1", c.env.ID); err != nil {
+		t.Fatalf("renaming the environment: %v", err)
+	}
+
+	err := store.Queries.AuditLogEnvRenamed(ctx, database.AuditLogEnvRenamedParams{
+		ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, OldName: c.env.Name, EnvironmentID: c.env.ID,
+	})
+	if err != nil {
+		t.Fatalf("AuditLogEnvRenamed(): %v", err)
+	}
+
+	got := storedAuditEntries(t, store)
+	if len(got) != 1 {
+		t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+	}
+	want := c.envEntry(nil, "environment-renamed", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)
+	want.EnvironmentName = sql.NullString{String: "qa", Valid: true}
+	want.EnvironmentOldName = sql.NullString{String: c.env.Name, Valid: true}
+	if diff := cmp.Diff([]auditEntry{want}, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
 }

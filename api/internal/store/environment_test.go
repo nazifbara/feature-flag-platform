@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -894,7 +895,7 @@ func TestUpdateEnv(t *testing.T) {
 	t.Run("renames the environment", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		env := mustCreateEnv(t, store, "staging")
-		got, err := store.UpdateEnv(ctx, env.ID, "preprod")
+		got, err := store.UpdateEnv(ctx, env.ID, testRequestID, testActor, "preprod")
 		if err != nil {
 			t.Fatalf("UpdateEnv(): %v", err)
 		}
@@ -915,7 +916,7 @@ func TestUpdateEnv(t *testing.T) {
 		dev := mustCreateEnv(t, store, "development")
 		staging := mustCreateEnv(t, store, "staging")
 		prod := mustCreateEnv(t, store, "production")
-		if _, err := store.UpdateEnv(ctx, staging.ID, "preprod"); err != nil {
+		if _, err := store.UpdateEnv(ctx, staging.ID, testRequestID, testActor, "preprod"); err != nil {
 			t.Fatalf("UpdateEnv(): %v", err)
 		}
 		for _, env := range []database.Environment{dev, prod} {
@@ -932,7 +933,7 @@ func TestUpdateEnv(t *testing.T) {
 		mustCreateEnv(t, store, "development")
 		staging := mustCreateEnv(t, store, "staging")
 		mustCreateEnv(t, store, "production")
-		if _, err := store.UpdateEnv(ctx, staging.ID, "aaa"); err != nil {
+		if _, err := store.UpdateEnv(ctx, staging.ID, testRequestID, testActor, "aaa"); err != nil {
 			t.Fatalf("UpdateEnv(): %v", err)
 		}
 		got, _, err := store.ListEnvs(ctx, nil)
@@ -966,7 +967,7 @@ func TestUpdateEnv(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				testutil.ResetDB(t, store.db)
 				env := mustCreateEnv(t, store, "staging")
-				got, err := store.UpdateEnv(ctx, env.ID, test.name)
+				got, err := store.UpdateEnv(ctx, env.ID, testRequestID, testActor, test.name)
 				if err != nil {
 					t.Fatalf("UpdateEnv(%q): %v", test.name, err)
 				}
@@ -987,18 +988,17 @@ func TestUpdateEnv(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				testutil.ResetDB(t, store.db)
 				env := mustCreateEnv(t, store, "production")
-				got, err := store.UpdateEnv(ctx, env.ID, name)
+				got, err := store.UpdateEnv(ctx, env.ID, testRequestID, testActor, name)
 				if err != nil {
 					t.Fatalf("UpdateEnv(%q): %v", name, err)
 				}
-				// Writing the same name again still counts as an update.
-				if !got.UpdatedAt.After(env.UpdatedAt) {
-					t.Errorf("UpdateEnv(%q) updated_at = %v, want it after %v", name, got.UpdatedAt, env.UpdatedAt)
-				}
-				want := env
-				want.UpdatedAt = got.UpdatedAt
-				if diff := cmp.Diff(want, got); diff != "" {
+				// Writing the same name changes nothing, as for a flag's key,
+				// so the environment comes back as it was, updated_at included.
+				if diff := cmp.Diff(env, got); diff != "" {
 					t.Fatalf("UpdateEnv(%q) mismatch (-want +got):\n%s", name, diff)
+				}
+				if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
+					t.Fatalf("stored environment changed after UpdateEnv(%q) (-want +got):\n%s", name, diff)
 				}
 			})
 		}
@@ -1008,11 +1008,11 @@ func TestUpdateEnv(t *testing.T) {
 	t.Run("old name can be reused", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		prod := mustCreateEnv(t, store, "prod")
-		if _, err := store.UpdateEnv(ctx, prod.ID, "production"); err != nil {
+		if _, err := store.UpdateEnv(ctx, prod.ID, testRequestID, testActor, "production"); err != nil {
 			t.Fatalf("UpdateEnv(): %v", err)
 		}
 		staging := mustCreateEnv(t, store, "staging")
-		if _, err := store.UpdateEnv(ctx, staging.ID, "prod"); err != nil {
+		if _, err := store.UpdateEnv(ctx, staging.ID, testRequestID, testActor, "prod"); err != nil {
 			t.Fatalf("UpdateEnv() to the freed name: %v", err)
 		}
 		mustCreateEnv(t, store, "staging")
@@ -1040,7 +1040,7 @@ func TestUpdateEnvRejectsInvalidName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			env := mustCreateEnv(t, store, "staging")
-			got, err := store.UpdateEnv(ctx, env.ID, test.name)
+			got, err := store.UpdateEnv(ctx, env.ID, testRequestID, testActor, test.name)
 			wantConnectErr(t, err, test.want)
 			if got != (database.Environment{}) {
 				t.Fatalf("UpdateEnv() = %+v on error, want the zero Environment", got)
@@ -1056,7 +1056,7 @@ func TestUpdateEnvRejectsInvalidName(t *testing.T) {
 	// that doesn't exist.
 	t.Run("invalid name checked before the ID", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		_, err := store.UpdateEnv(ctx, uuid.New(), "   ")
+		_, err := store.UpdateEnv(ctx, uuid.New(), testRequestID, testActor, "   ")
 		wantConnectErr(t, err, empty)
 	})
 }
@@ -1073,7 +1073,7 @@ func TestUpdateEnvRejectsDuplicateName(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			prod := mustCreateEnv(t, store, "production")
 			staging := mustCreateEnv(t, store, "staging")
-			got, err := store.UpdateEnv(ctx, staging.ID, name)
+			got, err := store.UpdateEnv(ctx, staging.ID, testRequestID, testActor, name)
 			wantConnectErr(t, err, exists)
 			if got != (database.Environment{}) {
 				t.Fatalf("UpdateEnv() = %+v on error, want the zero Environment", got)
@@ -1096,7 +1096,7 @@ func TestUpdateEnvNotFound(t *testing.T) {
 	t.Run("unknown ID", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		env := mustCreateEnv(t, store, "staging")
-		got, err := store.UpdateEnv(ctx, uuid.New(), "preprod")
+		got, err := store.UpdateEnv(ctx, uuid.New(), testRequestID, testActor, "preprod")
 		wantConnectErr(t, err, notFound)
 		if got != (database.Environment{}) {
 			t.Fatalf("UpdateEnv() = %+v on error, want the zero Environment", got)
@@ -1108,14 +1108,14 @@ func TestUpdateEnvNotFound(t *testing.T) {
 	})
 	t.Run("zero ID", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		_, err := store.UpdateEnv(ctx, uuid.Nil(), "preprod")
+		_, err := store.UpdateEnv(ctx, uuid.Nil(), testRequestID, testActor, "preprod")
 		wantConnectErr(t, err, notFound)
 	})
 	t.Run("deleted environment", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		env := mustCreateEnv(t, store, "staging")
 		testutil.ResetDB(t, store.db)
-		_, err := store.UpdateEnv(ctx, env.ID, "preprod")
+		_, err := store.UpdateEnv(ctx, env.ID, testRequestID, testActor, "preprod")
 		wantConnectErr(t, err, notFound)
 	})
 }
@@ -1139,6 +1139,133 @@ func TestUpdateEnvRolledBack(t *testing.T) {
 	if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
 		t.Fatalf("environment changed after rollback (-want +got):\n%s", diff)
 	}
+}
+
+// A rename is audit logged once, with the new name next to the old one, as
+// made by the actor in the call, so the log says who renamed the environment
+// and from what.
+func TestUpdateEnvLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+
+	// Other environments are set up as testActor, so a request ID of its own
+	// picks out actor's entries.
+	t.Run("one entry for the rename", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateFlag(t, store, "new-checkout")
+		mustCreateEnv(t, store, "production")
+		env := mustCreateEnv(t, store, "staging")
+		before := auditLogCount(t, store)
+		updated, err := store.UpdateEnv(ctx, env.ID, requestID, actor, " QA ")
+		if err != nil {
+			t.Fatalf("UpdateEnv(): %v", err)
+		}
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		want := []auditEntry{{
+			ActorType: "user", ActorID: actor.ID, RequestID: requestID,
+			EnvironmentID:      &env.ID,
+			EnvironmentName:    sql.NullString{String: "qa", Valid: true},
+			EnvironmentOldName: sql.NullString{String: "staging", Valid: true},
+			Action:             "environment-renamed", CreatedAt: got[0].CreatedAt,
+		}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if updated.Name != "qa" {
+			t.Errorf("UpdateEnv().Name = %q, want %q", updated.Name, "qa")
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: other environments or the settings were logged", n, before+1)
+		}
+	})
+
+	// The old name comes from the environment before the rename, so renaming
+	// twice logs each step, not the first name twice.
+	t.Run("each rename logs the name it replaced", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env := mustCreateEnv(t, store, "a")
+		for _, name := range []string{"b", "c"} {
+			if _, err := store.UpdateEnv(ctx, env.ID, requestID, actor, name); err != nil {
+				t.Fatalf("UpdateEnv(%q): %v", name, err)
+			}
+		}
+		var got [][2]string
+		for _, e := range storedAuditEntries(t, store) {
+			if e.Action == "environment-renamed" {
+				got = append(got, [2]string{e.EnvironmentOldName.String, e.EnvironmentName.String})
+			}
+		}
+		slices.SortFunc(got, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
+		if want := [][2]string{{"a", "b"}, {"b", "c"}}; !slices.Equal(got, want) {
+			t.Errorf("logged renames (old, new) = %v, want %v", got, want)
+		}
+	})
+
+	// The name didn't change, so there's no rename to put on record.
+	t.Run("same name logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env := mustCreateEnv(t, store, "production")
+		before := auditLogCount(t, store)
+		for _, name := range []string{"production", " Production "} {
+			if _, err := store.UpdateEnv(ctx, env.ID, requestID, actor, name); err != nil {
+				t.Fatalf("UpdateEnv(%q): %v", name, err)
+			}
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries after UpdateEnv(%q), want %d", n, name, before)
+			}
+		}
+	})
+
+	t.Run("rejected update logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateEnv(t, store, "taken")
+		env := mustCreateEnv(t, store, "production")
+		before := auditLogCount(t, store)
+		tests := map[string]struct {
+			id   uuid.UUID
+			name string
+		}{
+			"invalid name": {env.ID, "   "},
+			"taken name":   {env.ID, "Taken"},
+			"unknown ID":   {uuid.New(), "qa"},
+		}
+		for name, test := range tests {
+			t.Run(name, func(t *testing.T) {
+				if _, err := store.UpdateEnv(ctx, test.id, requestID, actor, test.name); err == nil {
+					t.Fatalf("UpdateEnv() = nil error, want it rejected")
+				}
+				if got := auditLogCount(t, store); got != before {
+					t.Fatalf("%d audit log entries, want %d", got, before)
+				}
+			})
+		}
+	})
+
+	// A rename nobody is on record as making doesn't happen.
+	t.Run("failed audit log keeps the old name", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env := mustCreateEnv(t, store, "production")
+		rejectNewAuditLogs(t, store)
+		got, err := store.UpdateEnv(ctx, env.ID, requestID, actor, "qa")
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the environment"))
+		if diff := cmp.Diff(database.Environment{}, got); diff != "" {
+			t.Fatalf("returned an environment on error (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
+			t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+		}
+	})
 }
 
 func TestUpdateEnvReportsErrors(t *testing.T) {
@@ -1165,7 +1292,7 @@ func TestUpdateEnvReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.UpdateEnv(test.ctx, env.ID, "preprod")
+			got, err := store.UpdateEnv(test.ctx, env.ID, testRequestID, testActor, "preprod")
 			wantConnectErr(t, err, test.want)
 			if got != (database.Environment{}) {
 				t.Fatalf("UpdateEnv() = %+v on error, want the zero Environment", got)
@@ -1181,7 +1308,7 @@ func TestUpdateEnvReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.UpdateEnv(context.Background(), env.ID, "preprod")
+		got, err := store.UpdateEnv(context.Background(), env.ID, testRequestID, testActor, "preprod")
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the environment"))
 		if got != (database.Environment{}) {
 			t.Fatalf("UpdateEnv() = %+v on error, want the zero Environment", got)
