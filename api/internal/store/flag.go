@@ -92,13 +92,12 @@ func (s *Store) CreateFlag(ctx context.Context, key string, requestID uuid.UUID,
 			return err
 		}
 
-		err = q.AuditLogSettingsCreatedForFlag(ctx, database.AuditLogSettingsCreatedForFlagParams{
+		if err := q.AuditLogSettingsCreatedForFlag(ctx, database.AuditLogSettingsCreatedForFlagParams{
 			ActorType: actor.Type,
 			ActorID:   actor.ID,
 			RequestID: requestID,
 			FlagID:    f.ID,
-		})
-		if err != nil {
+		}); err != nil {
 			return err
 		}
 
@@ -122,8 +121,9 @@ func (s *Store) GetFlag(ctx context.Context, id uuid.UUID) (database.Flag, error
 // UpdateFlag changes the key of the flag with the given id, applying the same
 // key rules as CreateFlag, bumps the version of every environment and logs the
 // rename there, in one transaction, unless the flag already has that key,
-// which changes nothing.
-func (s *Store) UpdateFlag(ctx context.Context, id uuid.UUID, key string) (database.Flag, error) {
+// which changes nothing. The audit log records the rename as made by actor in
+// the call requestID identifies.
+func (s *Store) UpdateFlag(ctx context.Context, id uuid.UUID, key string, requestID uuid.UUID, actor *Actor) (database.Flag, error) {
 	key, err := normalizeFlagKey("update", key)
 	if err != nil {
 		return database.Flag{}, err
@@ -147,6 +147,15 @@ func (s *Store) UpdateFlag(ctx context.Context, id uuid.UUID, key string) (datab
 		}
 		flag = f
 		if err := q.IncrementAllEnvVersions(ctx); err != nil {
+			return err
+		}
+		if err := q.AuditLogFlagUpdated(ctx, database.AuditLogFlagUpdatedParams{
+			ActorType: actor.Type,
+			ActorID:   actor.ID,
+			RequestID: requestID,
+			OldKey:    currentFlag.Key,
+			FlagID:    f.ID,
+		}); err != nil {
 			return err
 		}
 		return q.ChangeLogFlagUpdated(ctx, database.ChangeLogFlagUpdatedParams{OldKey: currentFlag.Key, FlagID: f.ID})

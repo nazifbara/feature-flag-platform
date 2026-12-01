@@ -176,6 +176,7 @@ type auditEntry struct {
 	EnvironmentName sql.NullString
 	FlagID          *uuid.UUID
 	FlagKey         sql.NullString
+	FlagOldKey      sql.NullString
 	NewEnabled      sql.NullBool
 	NewFallthrough  sql.NullFloat64
 	Action          string
@@ -188,7 +189,7 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 	t.Helper()
 	rows, err := store.db.Query(`
 		SELECT actor_type, actor_id, request_id, environment_id, environment_name, flag_id, flag_key,
-		  setting_new_enabled, setting_new_fallthrough, action, created_at
+		  flag_old_key, setting_new_enabled, setting_new_fallthrough, action, created_at
 		FROM audit_logs ORDER BY environment_name NULLS FIRST, action`)
 	if err != nil {
 		t.Fatalf("reading audit logs: %v", err)
@@ -198,7 +199,7 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 	for rows.Next() {
 		var e auditEntry
 		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.EnvironmentName, &e.FlagID, &e.FlagKey,
-			&e.NewEnabled, &e.NewFallthrough, &e.Action, &e.CreatedAt); err != nil {
+			&e.FlagOldKey, &e.NewEnabled, &e.NewFallthrough, &e.Action, &e.CreatedAt); err != nil {
 			t.Fatalf("reading audit logs: %v", err)
 		}
 		entries = append(entries, e)
@@ -345,4 +346,60 @@ func TestAuditLogSettingsCreatedForFlag(t *testing.T) {
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
 	}
+}
+
+// A rename is logged once, in no environment, with the flag's new key next to
+// the old one, as made by the actor in the call, whatever environments there
+// are. Other flags have nothing logged.
+func TestAuditLogFlagUpdated(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// logRename renames c's flag to newKey, as UpdateFlag does before logging,
+	// logs it and returns the entries, failing unless there's exactly one.
+	logRename := func(c flagCreation, newKey string) []auditEntry {
+		t.Helper()
+		if _, err := store.db.Exec("UPDATE flags SET key = $1 WHERE id = $2", newKey, c.flag.ID); err != nil {
+			t.Fatalf("renaming the flag: %v", err)
+		}
+		err := store.Queries.AuditLogFlagUpdated(ctx, database.AuditLogFlagUpdatedParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, OldKey: c.flag.Key, FlagID: c.flag.ID,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogFlagUpdated(): %v", err)
+		}
+		got := storedAuditEntries(t, store)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		return got
+	}
+	// want is the entry for c's flag renamed to newKey.
+	want := func(c flagCreation, newKey string, createdAt time.Time) []auditEntry {
+		e := c.entry(nil, "flag-updated", sql.NullBool{}, sql.NullFloat64{}, createdAt)
+		e.FlagKey = sql.NullString{String: newKey, Valid: true}
+		e.FlagOldKey = sql.NullString{String: c.flag.Key, Valid: true}
+		return []auditEntry{e}
+	}
+
+	t.Run("with environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpFlagCreation(t, store)
+		got := logRename(c, "checkout-v2")
+		if diff := cmp.Diff(want(c, "checkout-v2", got[0].CreatedAt), got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("without environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag, err := store.Queries.CreateFlag(ctx, database.CreateFlagParams{Key: "new-checkout", Salt: "salt"})
+		if err != nil {
+			t.Fatalf("inserting the flag: %v", err)
+		}
+		c := flagCreation{flag: flag, actorID: uuid.New(), requestID: uuid.NewV7()}
+		got := logRename(c, "checkout-v2")
+		if diff := cmp.Diff(want(c, "checkout-v2", got[0].CreatedAt), got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
 }
