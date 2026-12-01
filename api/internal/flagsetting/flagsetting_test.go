@@ -935,7 +935,7 @@ func TestClausesToJSONSuitsTheStore(t *testing.T) {
 		if err != nil {
 			t.Fatalf("clausesToJSON(): %v", err)
 		}
-		return st.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: f.setting.ID, Name: "rule", Serve: 1, Clauses: raw})
+		return st.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: f.setting.ID, Name: "rule", Serve: 1, Clauses: raw})
 	}
 
 	accepted := map[string][]*flagsettingv1.Clause{
@@ -1120,7 +1120,7 @@ func TestClausesFromJSONReadsStoredRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("clausesToJSON(): %v", err)
 	}
-	rule, err := st.CreateRule(context.Background(), database.CreateRuleParams{FlagSettingID: f.setting.ID, Name: "rule", Serve: 1, Clauses: raw})
+	rule, err := st.CreateRule(context.Background(), testRequestID, testActor, database.CreateRuleParams{FlagSettingID: f.setting.ID, Name: "rule", Serve: 1, Clauses: raw})
 	if err != nil {
 		t.Fatalf("CreateRule(): %v", err)
 	}
@@ -1249,7 +1249,7 @@ func TestRuleToProtoReadsStoredRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("clausesToJSON(): %v", err)
 	}
-	rule, err := st.CreateRule(context.Background(), database.CreateRuleParams{FlagSettingID: f.setting.ID, Name: "rule", Serve: 0.3, Clauses: raw})
+	rule, err := st.CreateRule(context.Background(), testRequestID, testActor, database.CreateRuleParams{FlagSettingID: f.setting.ID, Name: "rule", Serve: 0.3, Clauses: raw})
 	if err != nil {
 		t.Fatalf("CreateRule(): %v", err)
 	}
@@ -1615,10 +1615,19 @@ func TestCreateRule(t *testing.T) {
 
 // Without the validation interceptor, the handler's own check still rejects
 // clauses the proto's rules would, before reaching the store. The
-// error keeps clausesToJSON's as its cause, for the logs; it isn't sent.
+// error keeps clausesToJSON's as its cause, for the logs; it isn't sent, so
+// it's read from the error the handler returned, before the client gets it.
 func TestCreateRuleWithoutValidationRejectsBadClauses(t *testing.T) {
-	svc := New(newStore(t, testutil.UnreachableDB))
-	ctx := context.Background()
+	var handlerErr error
+	record := func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			handlerErr = next(ctx, spec, stream)
+			return handlerErr
+		}
+	}
+	client := newClientWith(t, newStore(t, testutil.UnreachableDB),
+		interceptor.NewActorInterceptor(), interceptor.NewRequestIDInterceptor(), record)
+	ctx := asActor(context.Background(), uuid.New(), uuid.NewV7())
 	clauses := map[string]*flagsettingv1.Clause{
 		"no operator":        boolClause("beta", flagsettingv1.Operator_OPERATOR_UNSPECIFIED, true),
 		"undefined operator": boolClause("beta", flagsettingv1.Operator(99), true),
@@ -1626,7 +1635,8 @@ func TestCreateRuleWithoutValidationRejectsBadClauses(t *testing.T) {
 	}
 	for name, clause := range clauses {
 		t.Run(name, func(t *testing.T) {
-			_, err := svc.CreateRule(ctx, &flagsettingv1.CreateRuleRequest{
+			handlerErr = nil
+			_, err := client.CreateRule(ctx, &flagsettingv1.CreateRuleRequest{
 				FlagSettingId: "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
 				Name:          "rule",
 				Serve:         1,
@@ -1634,7 +1644,7 @@ func TestCreateRuleWithoutValidationRejectsBadClauses(t *testing.T) {
 			})
 			testutil.WantCode(t, err, connect.CodeInvalidArgument, "invalid request clauses")
 			_, want := clausesToJSON([]*flagsettingv1.Clause{clause})
-			if cause := errors.Unwrap(err); cause == nil || cause.Error() != want.Error() {
+			if cause := errors.Unwrap(handlerErr); cause == nil || cause.Error() != want.Error() {
 				t.Errorf("cause = %v, want %v", cause, want)
 			}
 		})
@@ -1649,7 +1659,7 @@ func mustCreateStoredRule(t *testing.T, st *store.Store, f fixture) database.Rul
 	if err != nil {
 		t.Fatalf("clausesToJSON(): %v", err)
 	}
-	rule, err := st.CreateRule(context.Background(), database.CreateRuleParams{FlagSettingID: f.setting.ID, Name: "a", Serve: 0.25, Clauses: raw})
+	rule, err := st.CreateRule(context.Background(), testRequestID, testActor, database.CreateRuleParams{FlagSettingID: f.setting.ID, Name: "a", Serve: 0.25, Clauses: raw})
 	if err != nil {
 		t.Fatalf("CreateRule(): %v", err)
 	}
@@ -2040,7 +2050,7 @@ func mustCreateStoredRules(t *testing.T, st *store.Store, f fixture, names ...st
 	}
 	rules := make([]database.Rule, len(names))
 	for i, name := range names {
-		rules[i], err = st.CreateRule(context.Background(), database.CreateRuleParams{FlagSettingID: f.setting.ID, Position: int32(i), Name: name, Serve: 0.25, Clauses: raw})
+		rules[i], err = st.CreateRule(context.Background(), testRequestID, testActor, database.CreateRuleParams{FlagSettingID: f.setting.ID, Position: int32(i), Name: name, Serve: 0.25, Clauses: raw})
 		if err != nil {
 			t.Fatalf("CreateRule(%q): %v", name, err)
 		}
@@ -2691,6 +2701,95 @@ func TestUpdateWithoutActorOrRequestID(t *testing.T) {
 			unvalidated := newClientWith(t, st, i)
 			_, err = unvalidated.Update(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.UpdateRequest{
 				Id: "not-a-uuid", Enabled: true, UpdateMask: mask("enabled"),
+			})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+		})
+	}
+}
+
+// CreateRule logs who added the rule and in which call: the actor and request
+// ID the client named in its headers, with the rule as stored.
+func TestCreateRuleLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	client := newClient(t, st)
+	testutil.ResetDB(t, db)
+	fx := mustSetUp(t, st, "new-checkout", "production")
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	res, err := client.CreateRule(asActor(context.Background(), actorID, requestID), &flagsettingv1.CreateRuleRequest{
+		FlagSettingId: fx.setting.ID.String(), Name: "beta testers", Serve: 0.5, Clauses: betaClauses(),
+	})
+	if err != nil {
+		t.Fatalf("CreateRule(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, EnvironmentID, FlagID, RuleID, Name string
+		Serve                                                              float32
+		Position                                                           int32
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, environment_id, flag_id, rule_id,
+		  rule_new_name, rule_new_serve, rule_new_position, rule_new_clauses
+		FROM audit_logs WHERE action = 'rule-created'`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	var clauses []json.RawMessage
+	for rows.Next() {
+		var e entry
+		var c json.RawMessage
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.FlagID, &e.RuleID,
+			&e.Name, &e.Serve, &e.Position, &c); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+		clauses = append(clauses, c)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	want := []entry{{"user", actorID.String(), requestID.String(), fx.env.ID.String(), fx.flag.ID.String(), res.GetRule().GetId(), "beta testers", 0.5, 0}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+	wantClauses, err := clausesToJSON(betaClauses())
+	if err != nil {
+		t.Fatalf("clausesToJSON(): %v", err)
+	}
+	wantJSON(t, clauses[0], string(wantClauses))
+}
+
+// CreateRule needs the call's actor and request ID to log the rule, so a
+// server missing either interceptor is misconfigured: the call fails as
+// internal and no rule is added, even for an id that isn't a UUID.
+func TestCreateRuleWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			fx := mustSetUp(t, st, "new-checkout", "production")
+			client := newClientWith(t, st, i, validate.NewServerInterceptor())
+			_, err := client.CreateRule(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.CreateRuleRequest{
+				FlagSettingId: fx.setting.ID.String(), Name: "rule", Serve: 1, Clauses: betaClauses(),
+			})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			if n := ruleCount(t, db); n != 0 {
+				t.Errorf("%d rules after a failed create, want 0", n)
+			}
+			// The handler finds the misconfiguration before reading the
+			// request, so even an id that isn't a UUID gets Internal once
+			// validation doesn't catch it first.
+			unvalidated := newClientWith(t, st, i)
+			_, err = unvalidated.CreateRule(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.CreateRuleRequest{
+				FlagSettingId: "not-a-uuid", Name: "rule", Serve: 1, Clauses: betaClauses(),
 			})
 			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
 		})

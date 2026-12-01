@@ -107,8 +107,9 @@ func normalizeRuleName(action, name string) (string, error) {
 // from 0 up to the setting's rule count. Rules from that position on get a
 // position one higher, which makes room. Clauses are checked by parseClauses, so
 // a saved rule can always be loaded back. It bumps that environment's version and
-// logs the new rule there.
-func (s *Store) CreateRule(ctx context.Context, args database.CreateRuleParams) (database.Rule, error) {
+// logs the new rule there, and in the audit log as made by actor in the call
+// requestID identifies.
+func (s *Store) CreateRule(ctx context.Context, requestID uuid.UUID, actor *Actor, args database.CreateRuleParams) (database.Rule, error) {
 	name, err := normalizeRuleName("create", args.Name)
 	if err != nil {
 		return database.Rule{}, err
@@ -161,6 +162,14 @@ func (s *Store) CreateRule(ctx context.Context, args database.CreateRuleParams) 
 			return err
 		}
 		if err := q.IncrementEnvVersion(ctx, setting.EnvironmentID); err != nil {
+			return err
+		}
+		if err := q.AuditLogRuleCreated(ctx, database.AuditLogRuleCreatedParams{
+			ActorType: actor.Type,
+			ActorID:   actor.ID,
+			RequestID: requestID,
+			RuleID:    rule.ID,
+		}); err != nil {
 			return err
 		}
 		return q.ChangeLogRuleCreated(ctx, rule.ID)

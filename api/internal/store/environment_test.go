@@ -1527,7 +1527,7 @@ func TestDeleteEnvLogsChange(t *testing.T) {
 					return err
 				},
 				func() error {
-					_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
+					_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
 					return err
 				},
 			}
