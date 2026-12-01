@@ -11,6 +11,7 @@ import (
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect/v2"
 	"github.com/nazifbara/feature-flag-platform/api/internal/database"
+	"github.com/nazifbara/feature-flag-platform/api/internal/interceptor"
 	"github.com/nazifbara/feature-flag-platform/api/internal/store"
 	"github.com/nazifbara/feature-flag-platform/api/internal/utils"
 	"github.com/nazifbara/feature-flag-platform/evaluator"
@@ -217,11 +218,22 @@ func (s *Service) Get(ctx context.Context, req *flagsettingv1.GetRequest) (*flag
 
 // Update gives the flag setting with the requested id the values its update
 // mask names, checked by the store, keeping the others whatever the request
-// holds for them, and returns the setting as stored. An empty mask changes
-// nothing. The proto's rules reject an id that isn't a UUID; parsing it again
-// here only guards against a caller without them. Store errors reach the client
-// as they are.
+// holds for them, and returns the setting as stored. The store logs the update
+// in the audit log, as made by the call's actor in the call; without the actor
+// or request ID it fails as internal. An empty mask changes nothing. The
+// proto's rules reject an id that isn't a UUID; parsing it again here only
+// guards against a caller without them. Store errors reach the client as they
+// are.
 func (s *Service) Update(ctx context.Context, req *flagsettingv1.UpdateRequest) (*flagsettingv1.UpdateResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	settingID, err := utils.ParseID(req.Id, "flag setting")
 	if err != nil {
 		return nil, err
@@ -239,7 +251,7 @@ func (s *Service) Update(ctx context.Context, req *flagsettingv1.UpdateRequest) 
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Sprintf("invalid update mask path %q", path))
 		}
 	}
-	setting, err := s.store.UpdateFlagSetting(ctx, update)
+	setting, err := s.store.UpdateFlagSetting(ctx, requestID, actor, update)
 	if err != nil {
 		return nil, err
 	}

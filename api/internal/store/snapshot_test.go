@@ -236,7 +236,7 @@ func TestSnapshotEnvAndChangeLogAgree(t *testing.T) {
 
 	writes := []func() error{
 		func() error {
-			_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: setting.ID, Enabled: new(true), Fallthrough: new(float32(0.75))})
+			_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: setting.ID, Enabled: new(true), Fallthrough: new(float32(0.75))})
 			return err
 		},
 		func() error {

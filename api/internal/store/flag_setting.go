@@ -47,12 +47,14 @@ func (s *Store) GetFlagSettingByID(ctx context.Context, id uuid.UUID) (database.
 
 // UpdateFlagSetting gives the flag setting with arg.ID the values arg sets,
 // with its fallthrough checked by checkFallthrough, and bumps its environment's
-// version. The values left unset are read in the same transaction, so a racing
-// update's values aren't overwritten with stale ones. Values the setting
-// already has, or none at all, change nothing, and it comes back as it is. An
+// version. The audit log records the update, with the values it replaced, as
+// made by actor in the call requestID identifies. The values left unset are
+// read in the same transaction, so a racing update's values aren't overwritten
+// with stale ones. Values the setting already has, or none at all, change and
+// log nothing, and it comes back as it is. An
 // id no setting has gives NotFound, and a setting of an archived flag gives
 // FailedPrecondition.
-func (s *Store) UpdateFlagSetting(ctx context.Context, arg FlagSettingUpdate) (database.FlagSetting, error) {
+func (s *Store) UpdateFlagSetting(ctx context.Context, requestID uuid.UUID, actor *Actor, arg FlagSettingUpdate) (database.FlagSetting, error) {
 	if arg.Fallthrough != nil {
 		if err := checkFallthrough(*arg.Fallthrough); err != nil {
 			return database.FlagSetting{}, err
@@ -95,6 +97,16 @@ func (s *Store) UpdateFlagSetting(ctx context.Context, arg FlagSettingUpdate) (d
 		}
 		setting = stg
 		if err := q.IncrementEnvVersion(ctx, stg.EnvironmentID); err != nil {
+			return err
+		}
+		if err := q.AuditLogSettingUpdated(ctx, database.AuditLogSettingUpdatedParams{
+			ActorType:      actor.Type,
+			ActorID:        actor.ID,
+			RequestID:      requestID,
+			OldEnabled:     currentSetting.Enabled,
+			OldFallthrough: currentSetting.Fallthrough,
+			SettingID:      currentSetting.ID,
+		}); err != nil {
 			return err
 		}
 		return q.ChangeLogSettingUpdated(ctx, stg.ID)

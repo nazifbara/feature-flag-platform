@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"sort"
 	"testing"
 	"time"
 	"uuid"
@@ -73,7 +75,7 @@ func mustUpdateFlagSetting(t *testing.T, store *Store, arg pairSetting) database
 		Enabled:     &arg.Enabled,
 		Fallthrough: &arg.Fallthrough,
 	}
-	s, err := store.UpdateFlagSetting(context.Background(), update)
+	s, err := store.UpdateFlagSetting(context.Background(), testRequestID, testActor, update)
 	if err != nil {
 		t.Fatalf("UpdateFlagSetting(%+v): %v", arg, err)
 	}
@@ -401,7 +403,7 @@ func TestUpdateFlagSetting(t *testing.T) {
 		flag := mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
 		s := mustUpdateFlagSetting(t, store, pairSetting{FlagID: flag.ID, EnvironmentID: env.ID, Fallthrough: 0.25})
-		got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: s.ID, Enabled: new(true), Fallthrough: new(float32(0.75))})
+		got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: s.ID, Enabled: new(true), Fallthrough: new(float32(0.75))})
 		if err != nil {
 			t.Fatalf("UpdateFlagSetting(): %v", err)
 		}
@@ -439,7 +441,7 @@ func TestUpdateFlagSetting(t *testing.T) {
 				flag := mustCreateFlag(t, store, "new-checkout")
 				env := mustCreateEnv(t, store, "production")
 				s := mustUpdateFlagSetting(t, store, pairSetting{FlagID: flag.ID, EnvironmentID: env.ID, Enabled: !test.enabled, Fallthrough: 0.3})
-				got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: s.ID, Enabled: new(test.enabled), Fallthrough: new(test.fraction)})
+				got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: s.ID, Enabled: new(test.enabled), Fallthrough: new(test.fraction)})
 				if err != nil {
 					t.Fatalf("UpdateFlagSetting(): %v", err)
 				}
@@ -467,7 +469,7 @@ func TestUpdateFlagSetting(t *testing.T) {
 				}
 			}
 		}
-		if _, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: mustSettingID(t, store, flags[0].ID, envs[0].ID), Enabled: new(true), Fallthrough: new(float32(1))}); err != nil {
+		if _, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: mustSettingID(t, store, flags[0].ID, envs[0].ID), Enabled: new(true), Fallthrough: new(float32(1))}); err != nil {
 			t.Fatalf("UpdateFlagSetting(): %v", err)
 		}
 		for _, want := range others {
@@ -484,7 +486,7 @@ func TestUpdateFlagSetting(t *testing.T) {
 		flag := mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
 		s := mustUpdateFlagSetting(t, store, pairSetting{FlagID: flag.ID, EnvironmentID: env.ID, Enabled: true, Fallthrough: 0.5})
-		got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: s.ID, Enabled: new(true), Fallthrough: new(float32(0.5))})
+		got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: s.ID, Enabled: new(true), Fallthrough: new(float32(0.5))})
 		if err != nil {
 			t.Fatalf("UpdateFlagSetting(): %v", err)
 		}
@@ -514,7 +516,7 @@ func TestUpdateFlagSetting(t *testing.T) {
 			{"fallthrough of 0", FlagSettingUpdate{ID: s.ID, Fallthrough: new(float32(0))}, false, 0},
 		}
 		for _, step := range steps {
-			got, err := store.UpdateFlagSetting(ctx, step.arg)
+			got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, step.arg)
 			if err != nil {
 				t.Fatalf("%s: UpdateFlagSetting(): %v", step.name, err)
 			}
@@ -535,7 +537,7 @@ func TestUpdateFlagSetting(t *testing.T) {
 		env := mustCreateEnv(t, store, "production")
 		s := mustUpdateFlagSetting(t, store, pairSetting{FlagID: flag.ID, EnvironmentID: env.ID, Enabled: true, Fallthrough: 0.5})
 		want := matrixState(t, store)
-		got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: s.ID})
+		got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: s.ID})
 		if err != nil {
 			t.Fatalf("UpdateFlagSetting(): %v", err)
 		}
@@ -562,7 +564,7 @@ func TestUpdateFlagSetting(t *testing.T) {
 				{ID: id, Fallthrough: new(float32(0.5))},
 			} {
 				go func() {
-					_, err := store.UpdateFlagSetting(ctx, arg)
+					_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, arg)
 					errs <- err
 				}()
 			}
@@ -626,7 +628,7 @@ func TestUpdateFlagSettingRejectsInvalidFallthrough(t *testing.T) {
 			flag := mustCreateFlag(t, store, "new-checkout")
 			env := mustCreateEnv(t, store, "production")
 			s := mustUpdateFlagSetting(t, store, pairSetting{FlagID: flag.ID, EnvironmentID: env.ID, Fallthrough: 0.5})
-			got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: s.ID, Enabled: new(true), Fallthrough: new(fraction)})
+			got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: s.ID, Enabled: new(true), Fallthrough: new(fraction)})
 			wantConnectErr(t, err, outside)
 			if got != (database.FlagSetting{}) {
 				t.Fatalf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)
@@ -642,7 +644,7 @@ func TestUpdateFlagSettingRejectsInvalidFallthrough(t *testing.T) {
 	// ID no setting has.
 	t.Run("fallthrough checked before the ID", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
-		_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: uuid.New(), Enabled: new(false), Fallthrough: new(float32(2))})
+		_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: uuid.New(), Enabled: new(false), Fallthrough: new(float32(2))})
 		wantConnectErr(t, err, outside)
 	})
 }
@@ -669,10 +671,10 @@ func TestUpdateFlagSettingNotFound(t *testing.T) {
 	}
 	for name, id := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(1))})
+			got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(1))})
 			wantConnectErr(t, err, notFound)
 			// Setting nothing is still looked up.
-			_, err = store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: id})
+			_, err = store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: id})
 			wantConnectErr(t, err, notFound)
 			if got != (database.FlagSetting{}) {
 				t.Fatalf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)
@@ -729,7 +731,7 @@ func TestUpdateFlagSettingFailedWrite(t *testing.T) {
 		}
 	})
 
-	got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: s.ID, Enabled: new(true), Fallthrough: new(float32(1))})
+	got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: s.ID, Enabled: new(true), Fallthrough: new(float32(1))})
 	wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag setting"))
 	if got != (database.FlagSetting{}) {
 		t.Fatalf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)
@@ -769,7 +771,7 @@ func TestUpdateFlagSettingReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.UpdateFlagSetting(test.ctx, arg)
+			got, err := store.UpdateFlagSetting(test.ctx, testRequestID, testActor, arg)
 			wantConnectErr(t, err, test.want)
 			if got != (database.FlagSetting{}) {
 				t.Fatalf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)
@@ -785,7 +787,7 @@ func TestUpdateFlagSettingReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.UpdateFlagSetting(context.Background(), arg)
+		got, err := store.UpdateFlagSetting(context.Background(), testRequestID, testActor, arg)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag setting"))
 		if got != (database.FlagSetting{}) {
 			t.Fatalf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)
@@ -1576,7 +1578,7 @@ func TestWritesWaitForMatrixLock(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, err = store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: setting.ID, Enabled: new(true), Fallthrough: new(float32(1))})
+			_, err = store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: setting.ID, Enabled: new(true), Fallthrough: new(float32(1))})
 			return err
 		},
 	}
@@ -1650,7 +1652,7 @@ func TestWritesCanceledWhileWaitingForMatrixLock(t *testing.T) {
 			return err
 		}, "can't delete the flag"},
 		"UpdateFlagSetting": {func(ctx context.Context, f fixture) error {
-			_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: f.rules[0].FlagSettingID, Enabled: new(true), Fallthrough: new(float32(1))})
+			_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: f.rules[0].FlagSettingID, Enabled: new(true), Fallthrough: new(float32(1))})
 			return err
 		}, "can't update the flag setting"},
 		"CreateRule": {func(ctx context.Context, f fixture) error {
@@ -1814,7 +1816,7 @@ func TestUpdateFlagSettingBumpsEnvVersion(t *testing.T) {
 		errs := make(chan error, racers)
 		for i := range racers {
 			go func() {
-				_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(float32(i+1) / racers))})
+				_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(float32(i+1) / racers))})
 				errs <- err
 			}()
 		}
@@ -1840,7 +1842,7 @@ func TestUpdateFlagSettingBumpsEnvVersion(t *testing.T) {
 		errs := make(chan error, racers)
 		for range racers {
 			go func() {
-				_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(0.5))})
+				_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(0.5))})
 				errs <- err
 			}()
 		}
@@ -1865,7 +1867,7 @@ func TestUpdateFlagSettingBumpsEnvVersion(t *testing.T) {
 		}
 		for name, arg := range tests {
 			t.Run(name, func(t *testing.T) {
-				if _, err := store.UpdateFlagSetting(ctx, arg); err == nil {
+				if _, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, arg); err == nil {
 					t.Fatal("UpdateFlagSetting() = nil error, want it rejected")
 				}
 				if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
@@ -1886,7 +1888,7 @@ func TestUpdateFlagSettingBumpsEnvVersion(t *testing.T) {
 			t.Fatalf("GetFlagSetting(): %v", err)
 		}
 		rejectEnvBumps(t, store)
-		got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: want.ID, Enabled: new(true), Fallthrough: new(float32(1))})
+		got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: want.ID, Enabled: new(true), Fallthrough: new(float32(1))})
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag setting"))
 		if got != (database.FlagSetting{}) {
 			t.Fatalf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)
@@ -1916,7 +1918,7 @@ func TestUpdateFlagSettingBumpsEnvVersion(t *testing.T) {
 		}
 
 		done := wantWaits(t, func() error {
-			_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: want.ID, Enabled: new(true), Fallthrough: new(float32(1))})
+			_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: want.ID, Enabled: new(true), Fallthrough: new(float32(1))})
 			return err
 		})
 		if diff := cmp.Diff(want, storedFlagSetting(t, store, want.ID)); diff != "" {
@@ -2067,7 +2069,7 @@ func TestUpdateFlagSettingLogsChange(t *testing.T) {
 		errs := make(chan error, racers)
 		for i := range racers {
 			go func() {
-				_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(float32(i+1) / racers))})
+				_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(float32(i+1) / racers))})
 				errs <- err
 			}()
 		}
@@ -2117,7 +2119,7 @@ func TestUpdateFlagSettingLogsChange(t *testing.T) {
 		}
 		for name, arg := range tests {
 			t.Run(name, func(t *testing.T) {
-				if _, err := store.UpdateFlagSetting(ctx, arg); err == nil {
+				if _, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, arg); err == nil {
 					t.Fatal("UpdateFlagSetting() = nil error, want it rejected")
 				}
 				if got := changeLogCount(t, store); got != before {
@@ -2132,7 +2134,7 @@ func TestUpdateFlagSettingLogsChange(t *testing.T) {
 		flag := mustCreateFlag(t, store, "new-checkout")
 		env := mustCreateEnv(t, store, "production")
 		rejectEnvBumps(t, store)
-		if _, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: mustSettingID(t, store, flag.ID, env.ID), Enabled: new(true), Fallthrough: new(float32(0))}); err == nil {
+		if _, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: mustSettingID(t, store, flag.ID, env.ID), Enabled: new(true), Fallthrough: new(float32(0))}); err == nil {
 			t.Fatal("UpdateFlagSetting() = nil error, want it to fail")
 		}
 		if n := len(storedChangeLogsFor(t, store, "setting-updated")); n != 0 {
@@ -2151,7 +2153,7 @@ func TestUpdateFlagSettingLogsChange(t *testing.T) {
 			t.Fatalf("GetFlagSetting(): %v", err)
 		}
 		rejectNewChangeLogs(t, store)
-		got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: want.ID, Enabled: new(true), Fallthrough: new(float32(1))})
+		got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: want.ID, Enabled: new(true), Fallthrough: new(float32(1))})
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag setting"))
 		if got != (database.FlagSetting{}) {
 			t.Fatalf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)
@@ -2161,6 +2163,195 @@ func TestUpdateFlagSettingLogsChange(t *testing.T) {
 		}
 		if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
 			t.Errorf("environment changed after a failed log (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// An update is audit logged once, in its setting's environment and about its
+// flag, with the new values next to the ones they replaced, as made by the
+// actor in the call, so the log says who changed what a flag serves where.
+func TestUpdateFlagSettingLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+	on := sql.NullBool{Bool: true, Valid: true}
+	off := sql.NullBool{Bool: false, Valid: true}
+	fall := func(f float64) sql.NullFloat64 { return sql.NullFloat64{Float64: f, Valid: true} }
+	// entriesFor gives the entries logged in actor's call.
+	entriesFor := func(t *testing.T) []auditEntry {
+		t.Helper()
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		return got
+	}
+
+	// Other flags and environments are around, so an entry for any of them
+	// would show. They're set up as testActor, so a request ID of its own
+	// picks out actor's entries.
+	t.Run("one entry for the setting", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateFlag(t, store, "dark-mode")
+		flag := mustCreateFlag(t, store, "new-checkout")
+		mustCreateEnv(t, store, "staging")
+		env := mustCreateEnv(t, store, "production")
+		before := auditLogCount(t, store)
+		_, err := store.UpdateFlagSetting(ctx, requestID, actor, FlagSettingUpdate{
+			ID: mustSettingID(t, store, flag.ID, env.ID), Enabled: new(true), Fallthrough: new(float32(0.5)),
+		})
+		if err != nil {
+			t.Fatalf("UpdateFlagSetting(): %v", err)
+		}
+		got := entriesFor(t)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		want := []auditEntry{{
+			ActorType: "user", ActorID: actor.ID, RequestID: requestID,
+			EnvironmentID: &env.ID, EnvironmentName: sql.NullString{String: "production", Valid: true},
+			FlagID: &flag.ID, FlagKey: sql.NullString{String: "new-checkout", Valid: true},
+			OldEnabled: off, NewEnabled: on, OldFallthrough: fall(0), NewFallthrough: fall(0.5),
+			Action: "setting-updated", CreatedAt: got[0].CreatedAt,
+		}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: other settings were logged", n, before+1)
+		}
+	})
+
+	// The value left unset keeps what the setting had, and is logged with it
+	// on both sides.
+	t.Run("one value set", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag := mustCreateFlag(t, store, "new-checkout")
+		env := mustCreateEnv(t, store, "production")
+		id := mustSettingID(t, store, flag.ID, env.ID)
+		if _, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: id, Fallthrough: new(float32(0.25))}); err != nil {
+			t.Fatalf("UpdateFlagSetting(): %v", err)
+		}
+		if _, err := store.UpdateFlagSetting(ctx, requestID, actor, FlagSettingUpdate{ID: id, Enabled: new(true)}); err != nil {
+			t.Fatalf("UpdateFlagSetting(): %v", err)
+		}
+		got := entriesFor(t)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		if got[0].OldEnabled != off || got[0].NewEnabled != on {
+			t.Errorf("enabled logged %v -> %v, want false -> true", got[0].OldEnabled, got[0].NewEnabled)
+		}
+		if got[0].OldFallthrough != fall(0.25) || got[0].NewFallthrough != fall(0.25) {
+			t.Errorf("fallthrough logged %v -> %v, want 0.25 -> 0.25", got[0].OldFallthrough, got[0].NewFallthrough)
+		}
+	})
+
+	// The old values come from the setting before the update, so updating
+	// twice logs each step, not the first values twice.
+	t.Run("each update logs the values it replaced", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag := mustCreateFlag(t, store, "new-checkout")
+		env := mustCreateEnv(t, store, "production")
+		id := mustSettingID(t, store, flag.ID, env.ID)
+		for _, f := range []float32{0.25, 0.5} {
+			if _, err := store.UpdateFlagSetting(ctx, requestID, actor, FlagSettingUpdate{ID: id, Fallthrough: new(f)}); err != nil {
+				t.Fatalf("UpdateFlagSetting(%v): %v", f, err)
+			}
+		}
+		var got [][2]float64
+		for _, e := range entriesFor(t) {
+			got = append(got, [2]float64{e.OldFallthrough.Float64, e.NewFallthrough.Float64})
+		}
+		sort.Slice(got, func(i, j int) bool { return got[i][0] < got[j][0] })
+		if want := [][2]float64{{0, 0.25}, {0.25, 0.5}}; !slices.Equal(got, want) {
+			t.Errorf("logged fallthroughs (old, new) = %v, want %v", got, want)
+		}
+	})
+
+	// Nothing changed, so nobody changed anything.
+	t.Run("no change logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag := mustCreateFlag(t, store, "new-checkout")
+		env := mustCreateEnv(t, store, "production")
+		id := mustSettingID(t, store, flag.ID, env.ID)
+		before := auditLogCount(t, store)
+		for name, update := range map[string]FlagSettingUpdate{
+			"no values":   {ID: id},
+			"same values": {ID: id, Enabled: new(false), Fallthrough: new(float32(0))},
+		} {
+			if _, err := store.UpdateFlagSetting(ctx, requestID, actor, update); err != nil {
+				t.Fatalf("UpdateFlagSetting() with %s: %v", name, err)
+			}
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries after an update with %s, want %d", n, name, before)
+			}
+		}
+	})
+
+	t.Run("rejected update logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		archived := mustCreateFlag(t, store, "dark-mode")
+		flag := mustCreateFlag(t, store, "new-checkout")
+		env := mustCreateEnv(t, store, "production")
+		mustArchiveFlag(t, store, archived.ID)
+		before := auditLogCount(t, store)
+		for name, update := range map[string]FlagSettingUpdate{
+			"invalid fallthrough": {ID: mustSettingID(t, store, flag.ID, env.ID), Fallthrough: new(float32(2))},
+			"unknown setting":     {ID: uuid.New(), Enabled: new(true)},
+			"archived flag":       {ID: mustSettingID(t, store, archived.ID, env.ID), Enabled: new(true)},
+		} {
+			if _, err := store.UpdateFlagSetting(ctx, requestID, actor, update); err == nil {
+				t.Fatalf("UpdateFlagSetting() with %s = nil error, want it rejected", name)
+			}
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries after an update with %s, want %d", n, name, before)
+			}
+		}
+	})
+
+	t.Run("failed change log logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag := mustCreateFlag(t, store, "new-checkout")
+		env := mustCreateEnv(t, store, "production")
+		before := auditLogCount(t, store)
+		rejectNewChangeLogs(t, store)
+		_, err := store.UpdateFlagSetting(ctx, requestID, actor, FlagSettingUpdate{ID: mustSettingID(t, store, flag.ID, env.ID), Enabled: new(true)})
+		if err == nil {
+			t.Fatal("UpdateFlagSetting() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	// An update nobody is on record as making doesn't happen.
+	t.Run("failed audit log keeps the setting", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag := mustCreateFlag(t, store, "new-checkout")
+		env := mustCreateEnv(t, store, "production")
+		id := mustSettingID(t, store, flag.ID, env.ID)
+		settingBefore := storedFlagSetting(t, store, id)
+		envBefore := mustGetEnv(t, store, env.ID)
+		changeLogsBefore := changeLogCount(t, store)
+		rejectNewAuditLogs(t, store)
+		got, err := store.UpdateFlagSetting(ctx, requestID, actor, FlagSettingUpdate{ID: id, Enabled: new(true)})
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag setting"))
+		if got != (database.FlagSetting{}) {
+			t.Errorf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)
+		}
+		if diff := cmp.Diff(settingBefore, storedFlagSetting(t, store, id)); diff != "" {
+			t.Errorf("setting changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(envBefore, mustGetEnv(t, store, env.ID)); diff != "" {
+			t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if n := changeLogCount(t, store); n != changeLogsBefore {
+			t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
 		}
 	})
 }
@@ -2193,7 +2384,7 @@ func TestUpdateFlagSettingWhileOwnerIsDeleted(t *testing.T) {
 
 				updated, deleted := make(chan error, 1), make(chan error, 1)
 				go func() {
-					_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(1))})
+					_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: id, Enabled: new(true), Fallthrough: new(float32(1))})
 					updated <- err
 				}()
 				go func() { deleted <- del(flag, env) }()
@@ -2229,7 +2420,7 @@ func TestUpdateFlagSettingOfArchivedFlag(t *testing.T) {
 		envBefore := mustGetEnv(t, store, env.ID)
 		logsBefore := changeLogCount(t, store)
 
-		got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: before.ID, Enabled: new(true), Fallthrough: new(float32(0.5))})
+		got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: before.ID, Enabled: new(true), Fallthrough: new(float32(0.5))})
 		wantConnectErr(t, err, connect.NewError(connect.CodeFailedPrecondition, "can't update archived flag"))
 		if got != (database.FlagSetting{}) {
 			t.Errorf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)
@@ -2252,7 +2443,7 @@ func TestUpdateFlagSettingOfArchivedFlag(t *testing.T) {
 		env := mustCreateEnv(t, store, "production")
 		f := mustCreateFlag(t, store, "new-checkout")
 		mustArchiveFlag(t, store, f.ID)
-		_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: mustSettingID(t, store, f.ID, env.ID)})
+		_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: mustSettingID(t, store, f.ID, env.ID)})
 		wantConnectErr(t, err, connect.NewError(connect.CodeFailedPrecondition, "can't update archived flag"))
 	})
 

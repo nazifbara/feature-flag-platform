@@ -1519,7 +1519,7 @@ func TestDeleteEnvLogsChange(t *testing.T) {
 			rules := mustCreateNamedRules(t, store, setting.ID, "a")
 			writes := []func() error{
 				func() error {
-					_, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: setting.ID, Enabled: new(true), Fallthrough: new(float32(0))})
+					_, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: setting.ID, Enabled: new(true), Fallthrough: new(float32(0))})
 					return err
 				},
 				func() error {
