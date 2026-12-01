@@ -240,7 +240,7 @@ func TestSnapshotEnvAndChangeLogAgree(t *testing.T) {
 			return err
 		},
 		func() error {
-			_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "d", Position: 1, Serve: 0.5, Clauses: json.RawMessage(otherClauses)})
+			_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "d", Position: 1, Serve: 0.5, Clauses: json.RawMessage(otherClauses)})
 			return err
 		},
 		func() error {

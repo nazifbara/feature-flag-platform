@@ -328,3 +328,46 @@ FROM flag_settings AS fs
 INNER JOIN environments AS e ON fs.environment_id = e.id
 INNER JOIN flags AS f ON fs.flag_id = f.id
 WHERE fs.id = sqlc.arg('setting_id');
+
+-- name: AuditLogRuleCreated :exec
+-- Logs a new rule once, in its setting's environment and about its flag, with
+-- its name, serve, clauses and position, as made by the actor in the call. It
+-- reads them all from the rule, so it runs after the rule is created.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    environment_id,
+    environment_name,
+    flag_id,
+    flag_key,
+    rule_id,
+    rule_new_name,
+    rule_new_serve,
+    rule_new_clauses,
+    rule_new_position,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    e.id,
+    e.name,
+    f.id,
+    f.key,
+    r.id,
+    r.name,
+    r.serve,
+    r.clauses,
+    r.position,
+    'rule-created',
+    clock_timestamp()
+FROM rules AS r
+INNER JOIN flag_settings AS fs ON r.flag_setting_id = fs.id
+INNER JOIN environments AS e ON fs.environment_id = e.id
+INNER JOIN flags AS f ON fs.flag_id = f.id
+WHERE r.id = sqlc.arg('rule_id');

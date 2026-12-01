@@ -1656,7 +1656,7 @@ func TestWritesCanceledWhileWaitingForMatrixLock(t *testing.T) {
 			return err
 		}, "can't update the flag setting"},
 		"CreateRule": {func(ctx context.Context, f fixture) error {
-			_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: f.rules[0].FlagSettingID, Clauses: json.RawMessage(validClauses)})
+			_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: f.rules[0].FlagSettingID, Clauses: json.RawMessage(validClauses)})
 			return err
 		}, "can't create the rule"},
 		"DeleteRule": {func(ctx context.Context, f fixture) error {

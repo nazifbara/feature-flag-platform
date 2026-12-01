@@ -222,7 +222,7 @@ func fullRuleUpdate(arg database.UpdateRuleParams) RuleUpdate {
 
 func mustCreateRule(t *testing.T, store *Store, arg database.CreateRuleParams) database.Rule {
 	t.Helper()
-	r, err := store.CreateRule(context.Background(), arg)
+	r, err := store.CreateRule(context.Background(), testRequestID, testActor, arg)
 	if err != nil {
 		t.Fatalf("CreateRule(%+v): %v", arg, err)
 	}
@@ -263,7 +263,7 @@ func TestCreateRule(t *testing.T) {
 			mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Position: position, Clauses: json.RawMessage(validClauses)})
 		}
 		before := time.Now()
-		got, err := store.CreateRule(ctx, database.CreateRuleParams{
+		got, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{
 			FlagSettingID: setting.ID,
 			Position:      3,
 			Name:          "Beta users",
@@ -505,7 +505,7 @@ func TestCreateRuleRejectsInvalid(t *testing.T) {
 			arg.FlagSettingID = setting.ID
 			test.change(&arg)
 
-			got, err := store.CreateRule(ctx, arg)
+			got, err := store.CreateRule(ctx, testRequestID, testActor, arg)
 			wantConnectErr(t, err, test.want)
 			wantZeroRule(t, got)
 			if n := ruleCount(t, store); n != 0 {
@@ -525,7 +525,7 @@ func TestCreateRuleRejectsInvalid(t *testing.T) {
 			arg := valid()
 			arg.FlagSettingID = settingID
 			arg.Position = position
-			got, err := store.CreateRule(ctx, arg)
+			got, err := store.CreateRule(ctx, testRequestID, testActor, arg)
 			wantConnectErr(t, err, want)
 			wantZeroRule(t, got)
 			if n := ruleCount(t, store); n != before {
@@ -581,7 +581,7 @@ func TestCreateRuleRejectsInvalid(t *testing.T) {
 				arg := valid()
 				arg.FlagSettingID = uuid.New()
 				test.change(&arg)
-				_, err := store.CreateRule(ctx, arg)
+				_, err := store.CreateRule(ctx, testRequestID, testActor, arg)
 				wantConnectErr(t, err, test.want)
 			})
 		}
@@ -689,7 +689,7 @@ func TestCreateRuleShiftsRules(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		want := mustCreateNamedRules(t, store, setting.ID, "a", "b")
 
-		_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Position: 3, Clauses: json.RawMessage(validClauses)})
+		_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Position: 3, Clauses: json.RawMessage(validClauses)})
 		wantConnectErr(t, err, connect.NewError(connect.CodeInvalidArgument, "can't create a rule with a position outside [0, 2]"))
 		got, err := store.ListRulesBySetting(ctx, setting.ID)
 		if err != nil {
@@ -706,7 +706,7 @@ func TestCreateRuleShiftsRules(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		want := mustCreateNamedRules(t, store, setting.ID, "a", "b")
 
-		_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Position: 0, Name: "a\x00b", Clauses: json.RawMessage(validClauses)})
+		_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Position: 0, Name: "a\x00b", Clauses: json.RawMessage(validClauses)})
 		wantConnectErr(t, err, connect.NewError(connect.CodeInvalidArgument, "can't create the rule"))
 		got, err := store.ListRulesBySetting(ctx, setting.ID)
 		if err != nil {
@@ -736,7 +736,7 @@ func TestCreateRuleRejectsCollision(t *testing.T) {
 		want = append(want, r)
 	}
 
-	got, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Position: 0, Clauses: json.RawMessage(validClauses)})
+	got, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Position: 0, Clauses: json.RawMessage(validClauses)})
 	wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the rule"))
 	wantZeroRule(t, got)
 	rules, err := store.ListRulesBySetting(ctx, setting.ID)
@@ -765,7 +765,7 @@ func TestCreateRuleNotFound(t *testing.T) {
 			// The setting is looked for first, so even a position past the end
 			// is reported as a missing setting.
 			for _, position := range []int32{0, 5} {
-				got, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: id, Position: position, Clauses: json.RawMessage(validClauses)})
+				got, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: id, Position: position, Clauses: json.RawMessage(validClauses)})
 				wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't create the rule"))
 				wantZeroRule(t, got)
 				if n := ruleCount(t, store); n != 0 {
@@ -802,7 +802,7 @@ func TestCreateRuleReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.CreateRule(test.ctx, arg)
+			got, err := store.CreateRule(test.ctx, testRequestID, testActor, arg)
 			wantConnectErr(t, err, test.want)
 			wantZeroRule(t, got)
 			if n := ruleCount(t, store); n != 0 {
@@ -816,7 +816,7 @@ func TestCreateRuleReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.CreateRule(context.Background(), arg)
+		got, err := store.CreateRule(context.Background(), testRequestID, testActor, arg)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, message))
 		wantZeroRule(t, got)
 
@@ -834,7 +834,7 @@ func TestCreateRuleReportsErrors(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				bad := arg
 				test.change(&bad)
-				_, err := store.CreateRule(context.Background(), bad)
+				_, err := store.CreateRule(context.Background(), testRequestID, testActor, bad)
 				wantConnectErr(t, err, connect.NewError(connect.CodeInvalidArgument, test.want))
 			})
 		}
@@ -852,7 +852,7 @@ func TestCreateRuleRacingForAPosition(t *testing.T) {
 	errs := make(chan error, racers)
 	for range racers {
 		go func() {
-			_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
+			_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
 			errs <- err
 		}()
 	}
@@ -920,7 +920,7 @@ func TestCreateRuleBumpsEnvVersion(t *testing.T) {
 		errs := make(chan error, racers)
 		for range racers {
 			go func() {
-				_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
+				_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
 				errs <- err
 			}()
 		}
@@ -946,7 +946,7 @@ func TestCreateRuleBumpsEnvVersion(t *testing.T) {
 		}
 		for name, arg := range tests {
 			t.Run(name, func(t *testing.T) {
-				if _, err := store.CreateRule(ctx, arg); err == nil {
+				if _, err := store.CreateRule(ctx, testRequestID, testActor, arg); err == nil {
 					t.Fatal("CreateRule() = nil error, want it rejected")
 				}
 				if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
@@ -962,7 +962,7 @@ func TestCreateRuleBumpsEnvVersion(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		mustCreateNamedRules(t, store, setting.ID, "a")
 		rejectEnvBumps(t, store)
-		got, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "new", Clauses: json.RawMessage(validClauses)})
+		got, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "new", Clauses: json.RawMessage(validClauses)})
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the rule"))
 		wantZeroRule(t, got)
 		wantRuleNames(t, store, setting.ID, "a")
@@ -983,7 +983,7 @@ func TestCreateRuleBumpsEnvVersion(t *testing.T) {
 		}
 
 		done := wantWaits(t, func() error {
-			_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
+			_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
 			return err
 		})
 		if n := ruleCount(t, store); n != 0 {
@@ -1121,7 +1121,7 @@ func TestCreateRuleLogsChange(t *testing.T) {
 		errs := make(chan error, racers)
 		for range racers {
 			go func() {
-				_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
+				_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
 				errs <- err
 			}()
 		}
@@ -1156,7 +1156,7 @@ func TestCreateRuleLogsChange(t *testing.T) {
 		}
 		for name, arg := range tests {
 			t.Run(name, func(t *testing.T) {
-				if _, err := store.CreateRule(ctx, arg); err == nil {
+				if _, err := store.CreateRule(ctx, testRequestID, testActor, arg); err == nil {
 					t.Fatal("CreateRule() = nil error, want it rejected")
 				}
 				if got := changeLogCount(t, store); got != before {
@@ -1169,7 +1169,7 @@ func TestCreateRuleLogsChange(t *testing.T) {
 	t.Run("failed bump logs nothing", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rejectEnvBumps(t, store)
-		if _, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)}); err == nil {
+		if _, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)}); err == nil {
 			t.Fatal("CreateRule() = nil error, want it to fail")
 		}
 		if n := len(storedChangeLogsFor(t, store, "rule-created")); n != 0 {
@@ -1184,12 +1184,161 @@ func TestCreateRuleLogsChange(t *testing.T) {
 		mustCreateNamedRules(t, store, setting.ID, "a", "b")
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		rejectNewChangeLogs(t, store)
-		got, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "new", Clauses: json.RawMessage(validClauses)})
+		got, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "new", Clauses: json.RawMessage(validClauses)})
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the rule"))
 		wantZeroRule(t, got)
 		wantRuleNames(t, store, setting.ID, "a", "b")
 		if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
 			t.Errorf("environment changed after a failed log (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// A new rule is audit logged once, in its setting's environment and about its
+// flag, with every value it was created with, as made by the actor in the
+// call, so the log says who added what a flag serves to whom.
+func TestCreateRuleLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+	// entriesFor gives the entries logged in actor's call.
+	entriesFor := func(t *testing.T) []auditEntry {
+		t.Helper()
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		return got
+	}
+
+	// Other flags and environments are around, so an entry for any of them
+	// would show. They're set up as testActor, so a request ID of its own
+	// picks out actor's entries.
+	t.Run("one entry for the rule", func(t *testing.T) {
+		setting := mustCreateRuleSetting(t, store)
+		mustCreateFlag(t, store, "dark-mode")
+		mustCreateEnv(t, store, "staging")
+		before := auditLogCount(t, store)
+		rule, err := store.CreateRule(ctx, requestID, actor, database.CreateRuleParams{
+			FlagSettingID: setting.ID, Name: "benin", Serve: 0.25, Clauses: json.RawMessage(validClauses),
+		})
+		if err != nil {
+			t.Fatalf("CreateRule(): %v", err)
+		}
+		got := entriesFor(t)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		wantSameJSON(t, got[0].RuleNewClauses, validClauses)
+		want := []auditEntry{{
+			ActorType: "user", ActorID: actor.ID, RequestID: requestID,
+			EnvironmentID: &setting.EnvironmentID, EnvironmentName: sql.NullString{String: "production", Valid: true},
+			FlagID: &setting.FlagID, FlagKey: sql.NullString{String: "new-checkout", Valid: true},
+			RuleID: &rule.ID, RuleNewName: sql.NullString{String: "benin", Valid: true},
+			RuleNewServe: sql.NullFloat64{Float64: 0.25, Valid: true}, RuleNewClauses: rule.Clauses,
+			RuleNewPosition: sql.NullInt32{Int32: 0, Valid: true},
+			Action:          "rule-created", CreatedAt: got[0].CreatedAt,
+		}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: something else was logged", n, before+1)
+		}
+	})
+
+	// The name is logged as stored, after the store normalizes it, and the
+	// position is the one asked for. The rules it shifts down to make room
+	// aren't logged: their move follows from the new rule's position.
+	t.Run("logs the rule as stored", func(t *testing.T) {
+		setting := mustCreateRuleSetting(t, store)
+		for i, name := range []string{"a", "b"} {
+			mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Position: int32(i), Name: name, Clauses: json.RawMessage(validClauses)})
+		}
+		before := auditLogCount(t, store)
+		rule, err := store.CreateRule(ctx, requestID, actor, database.CreateRuleParams{
+			FlagSettingID: setting.ID, Position: 1, Name: "  benin  ", Serve: 1, Clauses: json.RawMessage(otherClauses),
+		})
+		if err != nil {
+			t.Fatalf("CreateRule(): %v", err)
+		}
+		got := entriesFor(t)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		if got[0].RuleNewName.String != rule.Name {
+			t.Errorf("logged name %q, want the stored %q", got[0].RuleNewName.String, rule.Name)
+		}
+		if got[0].RuleNewPosition.Int32 != 1 {
+			t.Errorf("logged position %d, want 1", got[0].RuleNewPosition.Int32)
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: the shifted rule was logged", n, before+1)
+		}
+	})
+
+	t.Run("rejected create logs nothing", func(t *testing.T) {
+		setting := mustCreateRuleSetting(t, store)
+		archived := mustCreateFlag(t, store, "dark-mode")
+		mustArchiveFlag(t, store, archived.ID)
+		archivedSetting := mustSettingID(t, store, archived.ID, setting.EnvironmentID)
+		before := auditLogCount(t, store)
+		valid := json.RawMessage(validClauses)
+		for name, arg := range map[string]database.CreateRuleParams{
+			"invalid serve":     {FlagSettingID: setting.ID, Serve: 2, Clauses: valid},
+			"invalid clauses":   {FlagSettingID: setting.ID, Clauses: json.RawMessage(`[]`)},
+			"position too high": {FlagSettingID: setting.ID, Position: 1, Clauses: valid},
+			"unknown setting":   {FlagSettingID: uuid.New(), Clauses: valid},
+			"archived flag":     {FlagSettingID: archivedSetting, Clauses: valid},
+		} {
+			if _, err := store.CreateRule(ctx, requestID, actor, arg); err == nil {
+				t.Fatalf("CreateRule() with %s = nil error, want it rejected", name)
+			}
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries after a create with %s, want %d", n, name, before)
+			}
+		}
+	})
+
+	t.Run("failed change log logs nothing", func(t *testing.T) {
+		setting := mustCreateRuleSetting(t, store)
+		before := auditLogCount(t, store)
+		rejectNewChangeLogs(t, store)
+		_, err := store.CreateRule(ctx, requestID, actor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
+		if err == nil {
+			t.Fatal("CreateRule() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	// A rule nobody is on record as adding doesn't exist, and the rules it
+	// would have shifted stay where they were.
+	t.Run("failed audit log keeps the rules", func(t *testing.T) {
+		setting := mustCreateRuleSetting(t, store)
+		existing := mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "a", Clauses: json.RawMessage(validClauses)})
+		envBefore := mustGetEnv(t, store, setting.EnvironmentID)
+		changeLogsBefore := changeLogCount(t, store)
+		rejectNewAuditLogs(t, store)
+		got, err := store.CreateRule(ctx, requestID, actor, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "b", Clauses: json.RawMessage(validClauses)})
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the rule"))
+		wantZeroRule(t, got)
+		if n := ruleCount(t, store); n != 1 {
+			t.Errorf("%d rules after a failed audit log, want 1", n)
+		}
+		if diff := cmp.Diff(existing, storedRule(t, store, existing.ID)); diff != "" {
+			t.Errorf("existing rule changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(envBefore, mustGetEnv(t, store, setting.EnvironmentID)); diff != "" {
+			t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if n := changeLogCount(t, store); n != changeLogsBefore {
+			t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
 		}
 	})
 }
@@ -1218,7 +1367,7 @@ func TestCreateRuleWhileOwnerIsDeleted(t *testing.T) {
 
 				created, deleted := make(chan error, 1), make(chan error, 1)
 				go func() {
-					_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
+					_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
 					created <- err
 				}()
 				go func() { deleted <- del(setting) }()
@@ -1266,7 +1415,7 @@ func TestCreateRuleWhileOthersChangeRules(t *testing.T) {
 
 				errs := make(chan error, 2)
 				go func() {
-					_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
+					_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
 					errs <- err
 				}()
 				go func() { errs <- test.write(rules) }()
@@ -1354,7 +1503,7 @@ func TestRuleWritesFailedShift(t *testing.T) {
 	}{
 		// b moves from 1 to 2 to make room.
 		"CreateRule": {"position < 2", func(rules []database.Rule) (database.Rule, error) {
-			return store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: rules[0].FlagSettingID, Name: "new", Clauses: json.RawMessage(validClauses)})
+			return store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: rules[0].FlagSettingID, Name: "new", Clauses: json.RawMessage(validClauses)})
 		}, "can't create the rule"},
 		// b moves from 1 to 0 to fill the gap.
 		"DeleteRule": {"position <> 0", func(rules []database.Rule) (database.Rule, error) {
@@ -1406,7 +1555,7 @@ func TestRuleWritesWaitForMatrixLock(t *testing.T) {
 	t.Run("CreateRule", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		wantWaitsForLock(t, func() error {
-			_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
+			_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
 			return err
 		})
 	})
@@ -3572,7 +3721,7 @@ func TestDeleteRuleWhileOthersMoveIt(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c", "d")
 		queueForMatrixLock(t, store, func() error {
-			_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: setting.ID, Position: 0, Name: "new", Clauses: json.RawMessage(validClauses)})
+			_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: setting.ID, Position: 0, Name: "new", Clauses: json.RawMessage(validClauses)})
 			return err
 		}, remove(rules[2].ID))
 		wantRuleNames(t, store, setting.ID, "new", "a", "b", "d")
@@ -4419,7 +4568,7 @@ func TestChangeRulePositionWhileOthersChangeRules(t *testing.T) {
 	}
 	create := func(settingID uuid.UUID, position int32) func() error {
 		return func() error {
-			_, err := store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: settingID, Position: position, Name: "new", Clauses: json.RawMessage(validClauses)})
+			_, err := store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: settingID, Position: position, Name: "new", Clauses: json.RawMessage(validClauses)})
 			return err
 		}
 	}
@@ -4617,7 +4766,7 @@ func TestRulesOfArchivedFlag(t *testing.T) {
 	}{
 		"CreateRule": {
 			call: func(s database.FlagSetting, _ database.Rule) (database.Rule, error) {
-				return store.CreateRule(ctx, database.CreateRuleParams{FlagSettingID: s.ID, Position: 0, Name: "new", Serve: 1, Clauses: json.RawMessage(validClauses)})
+				return store.CreateRule(ctx, testRequestID, testActor, database.CreateRuleParams{FlagSettingID: s.ID, Position: 0, Name: "new", Serve: 1, Clauses: json.RawMessage(validClauses)})
 			},
 			message: "can't create rules for archived flag",
 		},

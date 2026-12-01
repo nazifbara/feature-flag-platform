@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -182,6 +183,11 @@ type auditEntry struct {
 	NewEnabled         sql.NullBool
 	OldFallthrough     sql.NullFloat64
 	NewFallthrough     sql.NullFloat64
+	RuleID             *uuid.UUID
+	RuleNewName        sql.NullString
+	RuleNewServe       sql.NullFloat64
+	RuleNewClauses     []byte
+	RuleNewPosition    sql.NullInt32
 	Action             string
 	CreatedAt          time.Time
 }
@@ -194,7 +200,7 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 	rows, err := store.db.Query(`
 		SELECT actor_type, actor_id, request_id, environment_id, environment_name, environment_old_name, flag_id, flag_key,
 		  flag_old_key, setting_old_enabled, setting_new_enabled, setting_old_fallthrough, setting_new_fallthrough,
-		  action, created_at
+		  rule_id, rule_new_name, rule_new_serve, rule_new_clauses, rule_new_position, action, created_at
 		FROM audit_logs ORDER BY environment_name NULLS FIRST, action, flag_key NULLS FIRST`)
 	if err != nil {
 		t.Fatalf("reading audit logs: %v", err)
@@ -204,7 +210,8 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 	for rows.Next() {
 		var e auditEntry
 		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.EnvironmentName, &e.EnvironmentOldName, &e.FlagID, &e.FlagKey,
-			&e.FlagOldKey, &e.OldEnabled, &e.NewEnabled, &e.OldFallthrough, &e.NewFallthrough, &e.Action, &e.CreatedAt); err != nil {
+			&e.FlagOldKey, &e.OldEnabled, &e.NewEnabled, &e.OldFallthrough, &e.NewFallthrough,
+			&e.RuleID, &e.RuleNewName, &e.RuleNewServe, &e.RuleNewClauses, &e.RuleNewPosition, &e.Action, &e.CreatedAt); err != nil {
 			t.Fatalf("reading audit logs: %v", err)
 		}
 		entries = append(entries, e)
@@ -871,4 +878,58 @@ func TestAuditLogSettingUpdated(t *testing.T) {
 			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
 		}
 	})
+}
+
+// ruleCreatedEntry is the entry logging rule's creation in env, about c's
+// flag, as made by c's actor in c's call, stamped createdAt.
+func (c flagCreation) ruleCreatedEntry(env *database.Environment, rule database.Rule, createdAt time.Time) auditEntry {
+	e := c.entry(env, "rule-created", sql.NullBool{}, sql.NullFloat64{}, createdAt)
+	e.RuleID = &rule.ID
+	e.RuleNewName = sql.NullString{String: rule.Name, Valid: true}
+	e.RuleNewServe = sql.NullFloat64{Float64: float64(rule.Serve), Valid: true}
+	e.RuleNewClauses = rule.Clauses
+	e.RuleNewPosition = sql.NullInt32{Int32: rule.Position, Valid: true}
+	return e
+}
+
+// A rule's creation is logged once, in its setting's environment and about its
+// flag, with every value the rule was created with, as made by the actor in
+// the call. Other rules, in the same setting or another, have nothing logged.
+func TestAuditLogRuleCreated(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	testutil.ResetDB(t, store.db)
+	c := setUpFlagCreation(t, store)
+	// The rules are inserted with the bare query, which logs nothing, so the
+	// audit log only holds what AuditLogRuleCreated writes.
+	insert := func(env database.Environment, position int32, name string, serve float32, clauses string) database.Rule {
+		t.Helper()
+		r, err := store.Queries.CreateRule(ctx, database.CreateRuleParams{
+			FlagSettingID: mustSettingID(t, store, c.flag.ID, env.ID),
+			Position:      position, Name: name, Serve: serve, Clauses: json.RawMessage(clauses),
+		})
+		if err != nil {
+			t.Fatalf("inserting rule %q: %v", name, err)
+		}
+		return r
+	}
+	insert(c.staging, 0, "first", 1, validClauses)
+	rule := insert(c.staging, 1, "benin", 0.25, otherClauses)
+	insert(c.production, 0, "elsewhere", 0.5, validClauses)
+
+	err := store.Queries.AuditLogRuleCreated(ctx, database.AuditLogRuleCreatedParams{
+		ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, RuleID: rule.ID,
+	})
+	if err != nil {
+		t.Fatalf("AuditLogRuleCreated(): %v", err)
+	}
+	got := storedAuditEntries(t, store)
+	if len(got) != 1 {
+		t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+	}
+	wantSameJSON(t, got[0].RuleNewClauses, otherClauses)
+	want := c.ruleCreatedEntry(&c.staging, rule, got[0].CreatedAt)
+	if diff := cmp.Diff([]auditEntry{want}, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
 }

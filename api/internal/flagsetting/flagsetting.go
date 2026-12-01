@@ -259,11 +259,22 @@ func (s *Service) Update(ctx context.Context, req *flagsettingv1.UpdateRequest) 
 }
 
 // CreateRule adds the requested rule to the flag setting with the requested id,
-// checked by the store, and returns the rule as stored. The proto's rules reject
+// checked by the store, and returns the rule as stored. The store logs the new
+// rule in the audit log, as made by the call's actor in the call; without the
+// actor or request ID it fails as internal. The proto's rules reject
 // an id that isn't a UUID and clauses with no operator or values; checking again
 // here only guards against a caller without them. Store errors reach the client
 // as they are, and a stored rule that can't be read back gives Internal.
 func (s *Service) CreateRule(ctx context.Context, req *flagsettingv1.CreateRuleRequest) (*flagsettingv1.CreateRuleResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	settingID, err := utils.ParseID(req.FlagSettingId, "flag setting")
 	if err != nil {
 		return nil, err
@@ -272,7 +283,7 @@ func (s *Service) CreateRule(ctx context.Context, req *flagsettingv1.CreateRuleR
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid request clauses").WithCause(err)
 	}
-	rule, err := s.store.CreateRule(ctx, database.CreateRuleParams{
+	rule, err := s.store.CreateRule(ctx, requestID, actor, database.CreateRuleParams{
 		FlagSettingID: settingID,
 		Name:          req.Name,
 		Position:      req.Position,
