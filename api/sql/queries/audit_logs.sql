@@ -115,3 +115,30 @@ INSERT INTO audit_logs (
     'flag-deleted',
     clock_timestamp()
 );
+
+-- name: AuditLogFlagArchived :exec
+-- Logs a flag's archiving once, as made by the actor in the call, whatever
+-- environments there are. It reads the flag's key, which archiving leaves as
+-- it was, and only logs a flag that is archived, so it runs after the flag is
+-- archived and logs nothing for one that isn't.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    flag_id,
+    flag_key,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    f.id,
+    f.key,
+    'flag-archived',
+    clock_timestamp()
+FROM flags AS f
+WHERE f.id = sqlc.arg('flag_id') AND f.archived;

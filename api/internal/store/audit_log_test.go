@@ -454,3 +454,68 @@ func TestAuditLogFlagDeleted(t *testing.T) {
 		}
 	})
 }
+
+// An archiving is logged once, in no environment, with the flag's key, as made
+// by the actor in the call, whatever environments there are. Its settings and
+// other flags have nothing logged, and neither does a flag that isn't archived.
+func TestAuditLogFlagArchived(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// logArchiving archives c's flag, as ArchiveFlag does before logging, logs
+	// it and returns the entries, failing unless there's exactly one.
+	logArchiving := func(c flagCreation) []auditEntry {
+		t.Helper()
+		if _, err := store.db.Exec("UPDATE flags SET archived = true WHERE id = $1", c.flag.ID); err != nil {
+			t.Fatalf("archiving the flag: %v", err)
+		}
+		err := store.Queries.AuditLogFlagArchived(ctx, database.AuditLogFlagArchivedParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, FlagID: c.flag.ID,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogFlagArchived(): %v", err)
+		}
+		got := storedAuditEntries(t, store)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		return got
+	}
+
+	t.Run("with environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpFlagCreation(t, store)
+		got := logArchiving(c)
+		want := []auditEntry{c.entry(nil, "flag-archived", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("without environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag, err := store.Queries.CreateFlag(ctx, database.CreateFlagParams{Key: "new-checkout", Salt: "salt"})
+		if err != nil {
+			t.Fatalf("inserting the flag: %v", err)
+		}
+		c := flagCreation{flag: flag, actorID: uuid.New(), requestID: uuid.NewV7()}
+		got := logArchiving(c)
+		want := []auditEntry{c.entry(nil, "flag-archived", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+	// Logging an archiving that didn't happen would put it on record as made.
+	t.Run("flag not archived", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpFlagCreation(t, store)
+		err := store.Queries.AuditLogFlagArchived(ctx, database.AuditLogFlagArchivedParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, FlagID: c.flag.ID,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogFlagArchived(): %v", err)
+		}
+		if got := storedAuditEntries(t, store); len(got) != 0 {
+			t.Errorf("%d audit log entries, want 0: %+v", len(got), got)
+		}
+	})
+}

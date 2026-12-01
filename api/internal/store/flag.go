@@ -229,9 +229,10 @@ func (s *Store) ListFlags(ctx context.Context, cursor *FlagsCursor) ([]database.
 }
 
 // ArchiveFlag archives the flag with id, freezing its settings and rules until
-// it's unarchived, and logs it in every environment. It returns the flag as
+// it's unarchived, and logs it in every environment and in the audit log, as
+// made by actor in the call requestID identifies. It returns the flag as
 // stored; archiving an archived flag changes and logs nothing.
-func (s *Store) ArchiveFlag(ctx context.Context, id uuid.UUID) (database.Flag, error) {
+func (s *Store) ArchiveFlag(ctx context.Context, id, requestID uuid.UUID, actor *Actor) (database.Flag, error) {
 	var flag database.Flag
 	err := s.ExecTx(ctx, func(q *database.Queries) error {
 		if err := q.LockFlagEnvMatrix(ctx); err != nil {
@@ -249,6 +250,14 @@ func (s *Store) ArchiveFlag(ctx context.Context, id uuid.UUID) (database.Flag, e
 			return err
 		}
 		if err := q.IncrementAllEnvVersions(ctx); err != nil {
+			return err
+		}
+		if err := q.AuditLogFlagArchived(ctx, database.AuditLogFlagArchivedParams{
+			ActorType: actor.Type,
+			ActorID:   actor.ID,
+			RequestID: requestID,
+			FlagID:    id,
+		}); err != nil {
 			return err
 		}
 		if err := q.ChangeLogFlagArchived(ctx, id); err != nil {

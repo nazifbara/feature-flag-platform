@@ -232,7 +232,7 @@ func TestGet(t *testing.T) {
 	t.Run("returns a setting of an archived flag", func(t *testing.T) {
 		testutil.ResetDB(t, db)
 		f := mustSetUp(t, st, "new-checkout", "production")
-		if _, err := st.ArchiveFlag(ctx, f.flag.ID); err != nil {
+		if _, err := st.ArchiveFlag(ctx, f.flag.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("ArchiveFlag(): %v", err)
 		}
 		if got := mustGet(t, client, f.setting.ID.String()); !proto.Equal(got, settingToProto(f.setting)) {
@@ -624,7 +624,7 @@ func TestUpdate(t *testing.T) {
 			testutil.ResetDB(t, db)
 			f := mustSetUp(t, st, "new-checkout", "production")
 			if tc.archived {
-				if _, err := st.ArchiveFlag(ctx, f.flag.ID); err != nil {
+				if _, err := st.ArchiveFlag(ctx, f.flag.ID, testRequestID, testActor); err != nil {
 					t.Fatalf("ArchiveFlag(): %v", err)
 				}
 			}
@@ -1546,7 +1546,7 @@ func TestCreateRule(t *testing.T) {
 			testutil.ResetDB(t, db)
 			f := mustSetUp(t, st, "new-checkout", "production")
 			if tc.archived {
-				if _, err := st.ArchiveFlag(ctx, f.flag.ID); err != nil {
+				if _, err := st.ArchiveFlag(ctx, f.flag.ID, testRequestID, testActor); err != nil {
 					t.Fatalf("ArchiveFlag(): %v", err)
 				}
 			}
@@ -1924,7 +1924,7 @@ func TestUpdateRule(t *testing.T) {
 			f := mustSetUp(t, st, "new-checkout", "production")
 			rule := mustCreateStoredRule(t, st, f)
 			if tc.archived {
-				if _, err := st.ArchiveFlag(ctx, f.flag.ID); err != nil {
+				if _, err := st.ArchiveFlag(ctx, f.flag.ID, testRequestID, testActor); err != nil {
 					t.Fatalf("ArchiveFlag(): %v", err)
 				}
 			}
@@ -2190,7 +2190,7 @@ func TestChangeRulePosition(t *testing.T) {
 			f := mustSetUp(t, st, "new-checkout", "production")
 			rules := mustCreateStoredRules(t, st, f, "a", "b", "c")
 			if tc.archived {
-				if _, err := st.ArchiveFlag(ctx, f.flag.ID); err != nil {
+				if _, err := st.ArchiveFlag(ctx, f.flag.ID, testRequestID, testActor); err != nil {
 					t.Fatalf("ArchiveFlag(): %v", err)
 				}
 			}
@@ -2377,7 +2377,7 @@ func TestDeleteRule(t *testing.T) {
 			f := mustSetUp(t, st, "new-checkout", "production")
 			rules := mustCreateStoredRules(t, st, f, "a", "b", "c")
 			if tc.archived {
-				if _, err := st.ArchiveFlag(ctx, f.flag.ID); err != nil {
+				if _, err := st.ArchiveFlag(ctx, f.flag.ID, testRequestID, testActor); err != nil {
 					t.Fatalf("ArchiveFlag(): %v", err)
 				}
 			}
@@ -2513,7 +2513,7 @@ func TestListRules(t *testing.T) {
 		testutil.ResetDB(t, db)
 		f := mustSetUp(t, st, "new-checkout", "production")
 		mustCreateStoredRules(t, st, f, "a")
-		if _, err := st.ArchiveFlag(ctx, f.flag.ID); err != nil {
+		if _, err := st.ArchiveFlag(ctx, f.flag.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("ArchiveFlag(): %v", err)
 		}
 		if got := mustListRules(t, client, f.setting.ID.String()); len(got) != 1 {
