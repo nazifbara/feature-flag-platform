@@ -191,7 +191,7 @@ func (s *Store) DeleteFlag(ctx context.Context, id, requestID uuid.UUID, actor *
 			FlagKey:   f.Key,
 			FlagID:    f.ID,
 		}); err != nil {
-			return connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+			return err
 		}
 		return q.ChangeLogFlagDeleted(ctx, f.Key)
 	})
