@@ -159,16 +159,26 @@ func (s *Service) List(ctx context.Context, req *flagv1.ListRequest) (*flagv1.Li
 }
 
 // Archive archives the flag with the requested id, which freezes its settings
-// and rules in every environment, and logs it there. Archiving an archived flag
-// changes nothing. As in Update, the proto's rules reject an id that isn't a
-// UUID, and parsing it again guards against a caller without them. An id no
-// flag has gives NotFound.
+// and rules in every environment, and logs it there and in the audit log, as
+// made by the call's actor in the call. Archiving an archived flag changes
+// nothing. Without the actor or request ID it fails as internal. As in Update,
+// the proto's rules reject an id that isn't a UUID, and parsing it again guards
+// against a caller without them. An id no flag has gives NotFound.
 func (s *Service) Archive(ctx context.Context, req *flagv1.ArchiveRequest) (*flagv1.ArchiveResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	flagID, err := utils.ParseID(req.Id, "flag")
 	if err != nil {
 		return nil, err
 	}
-	f, err := s.store.ArchiveFlag(ctx, flagID)
+	f, err := s.store.ArchiveFlag(ctx, flagID, requestID, actor)
 	if err != nil {
 		return nil, err
 	}

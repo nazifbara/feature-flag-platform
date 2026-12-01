@@ -432,6 +432,74 @@ func TestDeleteWithoutActorOrRequestID(t *testing.T) {
 	}
 }
 
+// Archive logs who archived the flag and in which call: the actor and request
+// ID the client named in its headers, with the flag's key.
+func TestArchiveLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	client := newClient(t, os.Getenv("TEST_DB_URL"))
+	testutil.ResetDB(t, db)
+	f := mustCreate(t, client, "new-checkout")
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	if _, err := client.Archive(asActor(context.Background(), actorID, requestID), &flagv1.ArchiveRequest{Id: f.Id}); err != nil {
+		t.Fatalf("Archive(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, FlagID, FlagKey string
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, flag_id, flag_key
+		FROM audit_logs WHERE action = 'flag-archived'`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.FlagID, &e.FlagKey); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	want := []entry{{"user", actorID.String(), requestID.String(), f.Id, "new-checkout"}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Archive needs the call's actor and request ID to log the archiving, so a
+// server missing either interceptor is misconfigured: the call fails as
+// internal and the flag stays unarchived.
+func TestArchiveWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			f := mustCreate(t, newClient(t, os.Getenv("TEST_DB_URL")), "new-checkout")
+			client := newClientWith(t, os.Getenv("TEST_DB_URL"), i, validate.NewServerInterceptor())
+			_, err := client.Archive(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagv1.ArchiveRequest{Id: f.Id})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			if isArchived(t, db, f.Id) {
+				t.Error("flag archived after a failed archive, want it unarchived")
+			}
+			// The handler finds the misconfiguration before reading the
+			// request, so even an id that isn't a UUID gets Internal once
+			// validation doesn't catch it first.
+			unvalidated := newClientWith(t, os.Getenv("TEST_DB_URL"), i)
+			_, err = unvalidated.Archive(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagv1.ArchiveRequest{Id: "not-a-uuid"})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+		})
+	}
+}
+
 // Create needs the call's actor and request ID to log the flag, so a server
 // missing either interceptor is misconfigured: the call fails as internal and
 // creates nothing rather than create a flag nobody is on record for.
