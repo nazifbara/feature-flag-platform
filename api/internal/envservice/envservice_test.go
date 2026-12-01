@@ -17,6 +17,8 @@ import (
 	connect "connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/validate"
+	"github.com/google/go-cmp/cmp"
+	"github.com/nazifbara/feature-flag-platform/api/internal/interceptor"
 	"github.com/nazifbara/feature-flag-platform/api/internal/store"
 	"github.com/nazifbara/feature-flag-platform/api/internal/testutil"
 	environmentv1 "github.com/nazifbara/feature-flag-platform/gen/go/ffp/environment/v1"
@@ -27,8 +29,8 @@ import (
 // TestMain runs the tests while holding testutil.DBLock.
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-// testActor and testRequestID are who the tests set flags up as and in which
-// call, where that doesn't matter.
+// testActor and testRequestID are who the tests set flags and environments up
+// as and in which call, where that doesn't matter.
 var (
 	testActor     = &store.Actor{Type: "user", ID: uuid.New()}
 	testRequestID = uuid.NewV7()
@@ -45,10 +47,22 @@ func newStore(t *testing.T, dbURL string) *store.Store {
 }
 
 // newClient serves a Service backed by st through a real connect server, with
-// the validation interceptor the server runs, and returns a client for it.
+// the actor, request ID and validation interceptors in front of it in the
+// server's order, and returns a client for it.
 func newClient(t *testing.T, st *store.Store) environmentv1connect.EnvironmentServiceClient {
 	t.Helper()
-	server := connect.NewServer(validate.NewServerInterceptor())
+	return newClientWith(t, st,
+		interceptor.NewActorInterceptor(),
+		interceptor.NewRequestIDInterceptor(),
+		validate.NewServerInterceptor(),
+	)
+}
+
+// newClientWith is newClient with interceptors in front of the Service
+// instead of the server's.
+func newClientWith(t *testing.T, st *store.Store, interceptors ...connect.ServerInterceptor) environmentv1connect.EnvironmentServiceClient {
+	t.Helper()
+	server := connect.NewServer(interceptors...)
 	environmentv1connect.RegisterEnvironmentServiceHandler(server, New(st))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server)
@@ -69,12 +83,23 @@ func count(t *testing.T, db *sql.DB, table string) int {
 	return n
 }
 
-// mustCreate creates an environment named name and returns the response's
-// environment, failing the test if the call fails or the response carries
-// none.
+// asActor gives ctx with headers naming the user actorID as making the call,
+// in the call requestID identifies.
+func asActor(ctx context.Context, actorID, requestID uuid.UUID) context.Context {
+	ctx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set("X-Actor-Id", actorID.String())
+	info.RequestHeader().Set("X-Actor-Type", "user")
+	info.RequestHeader().Set("X-Request-Id", requestID.String())
+	return ctx
+}
+
+// mustCreate creates an environment named name as a user and returns the
+// response's environment, failing the test if the call fails or the response
+// carries none.
 func mustCreate(t *testing.T, client environmentv1connect.EnvironmentServiceClient, name string) *environmentv1.Environment {
 	t.Helper()
-	res, err := client.Create(context.Background(), &environmentv1.CreateRequest{Name: name})
+	ctx := asActor(context.Background(), uuid.New(), uuid.NewV7())
+	res, err := client.Create(ctx, &environmentv1.CreateRequest{Name: name})
 	if err != nil {
 		t.Fatalf("Create(%q): %v", name, err)
 	}
@@ -1034,5 +1059,83 @@ func TestHandlersWithoutValidationRejectBadIDs(t *testing.T) {
 				testutil.WantCode(t, call(id), connect.CodeInvalidArgument, "invalid environment id")
 			})
 		}
+	}
+}
+
+// Create logs who created the environment and in which call: the actor and
+// request ID the client named in its headers, for the environment and for the
+// setting each flag starts with in it.
+func TestCreateLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	client := newClient(t, st)
+	testutil.ResetDB(t, db)
+	if _, err := st.CreateFlag(context.Background(), "new-checkout", testRequestID, testActor); err != nil {
+		t.Fatalf("CreateFlag(): %v", err)
+	}
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	res, err := client.Create(asActor(context.Background(), actorID, requestID), &environmentv1.CreateRequest{Name: "production"})
+	if err != nil {
+		t.Fatalf("Create(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, EnvironmentID, Action string
+		FlagKey                                              sql.NullString
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, environment_id, action, flag_key
+		FROM audit_logs WHERE request_id = $1 ORDER BY action`, requestID)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.Action, &e.FlagKey); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	envID := res.GetEnvironment().GetId()
+	want := []entry{
+		{"user", actorID.String(), requestID.String(), envID, "environment-created", sql.NullString{}},
+		{"user", actorID.String(), requestID.String(), envID, "setting-created", sql.NullString{String: "new-checkout", Valid: true}},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Create needs the call's actor and request ID to log the environment, so a
+// server missing either interceptor is misconfigured: the call fails as
+// internal and creates nothing, even for a name the store would reject.
+func TestCreateWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			client := newClientWith(t, st, i, validate.NewServerInterceptor())
+			_, err := client.Create(asActor(context.Background(), uuid.New(), uuid.NewV7()), &environmentv1.CreateRequest{Name: "production"})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			if n := count(t, db, "environments"); n != 0 {
+				t.Errorf("%d environments after a failed create, want 0", n)
+			}
+			// The handler finds the misconfiguration before handing the name
+			// to the store, so even one it would reject gets Internal once
+			// validation doesn't catch it first.
+			unvalidated := newClientWith(t, st, i)
+			_, err = unvalidated.Create(asActor(context.Background(), uuid.New(), uuid.NewV7()), &environmentv1.CreateRequest{Name: "   "})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+		})
 	}
 }

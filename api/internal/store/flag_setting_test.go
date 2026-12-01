@@ -1338,7 +1338,7 @@ func TestCreateEnvCreatesSettings(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		mustCreateFlag(t, store, "new-checkout")
 		rejectNewFlagSettings(t, store)
-		got, err := store.CreateEnv(ctx, "production")
+		got, err := store.CreateEnv(ctx, "production", testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't create the environment"))
 		if diff := cmp.Diff(database.Environment{}, got); diff != "" {
 			t.Fatalf("returned an environment on error (-want +got):\n%s", diff)
@@ -1433,7 +1433,7 @@ func TestCreateEnvWaitsForCreateFlag(t *testing.T) {
 	var env database.Environment
 	done := wantWaits(t, func() error {
 		var err error
-		env, err = store.CreateEnv(ctx, "production")
+		env, err = store.CreateEnv(ctx, "production", testRequestID, testActor)
 		return err
 	})
 	if err := tx.Commit(); err != nil {
@@ -1461,7 +1461,7 @@ func TestCreateFlagAndCreateEnvRacing(t *testing.T) {
 			errs <- err
 		}()
 		go func() {
-			_, err := store.CreateEnv(ctx, fmt.Sprintf("env-%d", i))
+			_, err := store.CreateEnv(ctx, fmt.Sprintf("env-%d", i), testRequestID, testActor)
 			errs <- err
 		}()
 	}
@@ -1532,7 +1532,7 @@ func TestCreatesWhileOwnerIsDeleted(t *testing.T) {
 			}
 
 			done := wantWaits(t, func() error {
-				_, err := store.CreateEnv(ctx, "production")
+				_, err := store.CreateEnv(ctx, "production", testRequestID, testActor)
 				return err
 			})
 			if err := test.finish(tx); err != nil {
@@ -1630,7 +1630,7 @@ func TestWritesCanceledWhileWaitingForMatrixLock(t *testing.T) {
 		message string
 	}{
 		"CreateEnv": {func(ctx context.Context, _ fixture) error {
-			_, err := store.CreateEnv(ctx, "staging")
+			_, err := store.CreateEnv(ctx, "staging", testRequestID, testActor)
 			return err
 		}, "can't create the environment"},
 		"DeleteEnv": {func(ctx context.Context, f fixture) error {

@@ -772,12 +772,13 @@ func TestCreateFlagLogsAudit(t *testing.T) {
 	t.Run("failed change log logs nothing", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		mustCreateEnv(t, store, "production")
+		before := auditLogCount(t, store)
 		rejectNewChangeLogs(t, store)
 		if _, err := store.CreateFlag(ctx, "new-checkout", requestID, actor); err == nil {
 			t.Fatal("CreateFlag() = nil error, want it to fail")
 		}
-		if n := auditLogCount(t, store); n != 0 {
-			t.Fatalf("%d audit log entries, want 0", n)
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
 		}
 	})
 
@@ -883,7 +884,7 @@ func TestGetFlag(t *testing.T) {
 	// Flags and environments live in separate tables, so an environment's
 	// ID never finds a flag.
 	t.Run("environment ID is not found", func(t *testing.T) {
-		env, err := store.CreateEnv(ctx, "production")
+		env, err := store.CreateEnv(ctx, "production", testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("CreateEnv(): %v", err)
 		}
