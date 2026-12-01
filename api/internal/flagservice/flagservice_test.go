@@ -432,71 +432,101 @@ func TestDeleteWithoutActorOrRequestID(t *testing.T) {
 	}
 }
 
-// Archive logs who archived the flag and in which call: the actor and request
-// ID the client named in its headers, with the flag's key.
+// archiveRPCs are Archive and Unarchive, each with whether the flag it changes
+// starts out archived and the action it audit logs.
+var archiveRPCs = map[string]struct {
+	call     func(client flagv1connect.FlagServiceClient, ctx context.Context, id string) error
+	archived bool
+	action   string
+}{
+	"Archive": {func(client flagv1connect.FlagServiceClient, ctx context.Context, id string) error {
+		_, err := client.Archive(ctx, &flagv1.ArchiveRequest{Id: id})
+		return err
+	}, false, "flag-archived"},
+	"Unarchive": {func(client flagv1connect.FlagServiceClient, ctx context.Context, id string) error {
+		_, err := client.Unarchive(ctx, &flagv1.UnarchiveRequest{Id: id})
+		return err
+	}, true, "flag-unarchived"},
+}
+
+// Archive and Unarchive log who changed the flag and in which call: the actor
+// and request ID the client named in its headers, with the flag's key.
 func TestArchiveLogsAudit(t *testing.T) {
 	db := testutil.OpenDB(t)
 	client := newClient(t, os.Getenv("TEST_DB_URL"))
-	testutil.ResetDB(t, db)
-	f := mustCreate(t, client, "new-checkout")
+	for rpc, op := range archiveRPCs {
+		t.Run(rpc, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			f := mustCreate(t, client, "new-checkout")
+			if op.archived {
+				mustArchive(t, client, f.Id)
+			}
 
-	actorID, requestID := uuid.New(), uuid.NewV7()
-	if _, err := client.Archive(asActor(context.Background(), actorID, requestID), &flagv1.ArchiveRequest{Id: f.Id}); err != nil {
-		t.Fatalf("Archive(): %v", err)
-	}
+			actorID, requestID := uuid.New(), uuid.NewV7()
+			if err := op.call(client, asActor(context.Background(), actorID, requestID), f.Id); err != nil {
+				t.Fatalf("%s(): %v", rpc, err)
+			}
 
-	type entry struct {
-		ActorType, ActorID, RequestID, FlagID, FlagKey string
-	}
-	rows, err := db.Query(`
-		SELECT actor_type, actor_id, request_id, flag_id, flag_key
-		FROM audit_logs WHERE action = 'flag-archived'`)
-	if err != nil {
-		t.Fatalf("reading audit logs: %v", err)
-	}
-	defer rows.Close()
-	var got []entry
-	for rows.Next() {
-		var e entry
-		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.FlagID, &e.FlagKey); err != nil {
-			t.Fatalf("reading audit logs: %v", err)
-		}
-		got = append(got, e)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("reading audit logs: %v", err)
-	}
-	want := []entry{{"user", actorID.String(), requestID.String(), f.Id, "new-checkout"}}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+			type entry struct {
+				ActorType, ActorID, RequestID, FlagID, FlagKey string
+			}
+			rows, err := db.Query(`
+				SELECT actor_type, actor_id, request_id, flag_id, flag_key
+				FROM audit_logs WHERE action = $1 AND request_id = $2`, op.action, requestID)
+			if err != nil {
+				t.Fatalf("reading audit logs: %v", err)
+			}
+			defer rows.Close()
+			var got []entry
+			for rows.Next() {
+				var e entry
+				if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.FlagID, &e.FlagKey); err != nil {
+					t.Fatalf("reading audit logs: %v", err)
+				}
+				got = append(got, e)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("reading audit logs: %v", err)
+			}
+			want := []entry{{"user", actorID.String(), requestID.String(), f.Id, "new-checkout"}}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
-// Archive needs the call's actor and request ID to log the archiving, so a
-// server missing either interceptor is misconfigured: the call fails as
-// internal and the flag stays unarchived.
+// Archive and Unarchive need the call's actor and request ID to log the
+// change, so a server missing either interceptor is misconfigured: the call
+// fails as internal and the flag stays as it was.
 func TestArchiveWithoutActorOrRequestID(t *testing.T) {
 	db := testutil.OpenDB(t)
-	for name, i := range map[string]connect.ServerInterceptor{
-		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
-		"no request ID interceptor": interceptor.NewActorInterceptor(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			testutil.ResetDB(t, db)
-			f := mustCreate(t, newClient(t, os.Getenv("TEST_DB_URL")), "new-checkout")
-			client := newClientWith(t, os.Getenv("TEST_DB_URL"), i, validate.NewServerInterceptor())
-			_, err := client.Archive(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagv1.ArchiveRequest{Id: f.Id})
-			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
-			if isArchived(t, db, f.Id) {
-				t.Error("flag archived after a failed archive, want it unarchived")
-			}
-			// The handler finds the misconfiguration before reading the
-			// request, so even an id that isn't a UUID gets Internal once
-			// validation doesn't catch it first.
-			unvalidated := newClientWith(t, os.Getenv("TEST_DB_URL"), i)
-			_, err = unvalidated.Archive(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagv1.ArchiveRequest{Id: "not-a-uuid"})
-			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
-		})
+	for rpc, op := range archiveRPCs {
+		for name, i := range map[string]connect.ServerInterceptor{
+			"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+			"no request ID interceptor": interceptor.NewActorInterceptor(),
+		} {
+			t.Run(rpc+" "+name, func(t *testing.T) {
+				testutil.ResetDB(t, db)
+				full := newClient(t, os.Getenv("TEST_DB_URL"))
+				f := mustCreate(t, full, "new-checkout")
+				if op.archived {
+					mustArchive(t, full, f.Id)
+				}
+				client := newClientWith(t, os.Getenv("TEST_DB_URL"), i, validate.NewServerInterceptor())
+				err := op.call(client, asActor(context.Background(), uuid.New(), uuid.NewV7()), f.Id)
+				testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+				if got := isArchived(t, db, f.Id); got != op.archived {
+					t.Errorf("archived = %v after a failed %s, want %v", got, rpc, op.archived)
+				}
+				// The handler finds the misconfiguration before reading the
+				// request, so even an id that isn't a UUID gets Internal once
+				// validation doesn't catch it first.
+				unvalidated := newClientWith(t, os.Getenv("TEST_DB_URL"), i)
+				err = op.call(unvalidated, asActor(context.Background(), uuid.New(), uuid.NewV7()), "not-a-uuid")
+				testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			})
+		}
 	}
 }
 

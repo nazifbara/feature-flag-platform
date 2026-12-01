@@ -186,16 +186,27 @@ func (s *Service) Archive(ctx context.Context, req *flagv1.ArchiveRequest) (*fla
 }
 
 // Unarchive unarchives the flag with the requested id, so its settings and
-// rules can change again, and logs it in every environment. Unarchiving a flag
-// that isn't archived changes nothing. As in Update, the proto's rules reject
-// an id that isn't a UUID, and parsing it again guards against a caller without
-// them. An id no flag has gives NotFound.
+// rules can change again, and logs it in every environment and in the audit
+// log, as made by the call's actor in the call. Unarchiving a flag that isn't
+// archived changes nothing. Without the actor or request ID it fails as
+// internal. As in Update, the proto's rules reject an id that isn't a UUID, and
+// parsing it again guards against a caller without them. An id no flag has
+// gives NotFound.
 func (s *Service) Unarchive(ctx context.Context, req *flagv1.UnarchiveRequest) (*flagv1.UnarchiveResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	flagID, err := utils.ParseID(req.Id, "flag")
 	if err != nil {
 		return nil, err
 	}
-	f, err := s.store.UnarchiveFlag(ctx, flagID)
+	f, err := s.store.UnarchiveFlag(ctx, flagID, requestID, actor)
 	if err != nil {
 		return nil, err
 	}
