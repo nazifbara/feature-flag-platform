@@ -82,13 +82,40 @@ func (s *Store) GetEnv(ctx context.Context, id uuid.UUID) (database.Environment,
 }
 
 // UpdateEnv renames the environment with the given id, applying the same
-// name rules as CreateEnv.
-func (s *Store) UpdateEnv(ctx context.Context, id uuid.UUID, name string) (database.Environment, error) {
+// name rules as CreateEnv, and logs the rename in the audit log as made by
+// actor in the call requestID identifies, in one transaction, unless the
+// environment already has that name, which changes and logs nothing.
+func (s *Store) UpdateEnv(ctx context.Context, id, requestID uuid.UUID, actor *Actor, name string) (database.Environment, error) {
 	name, err := normalizeEnvName("update", name)
 	if err != nil {
 		return database.Environment{}, err
 	}
-	env, err := s.Queries.UpdateEnv(ctx, database.UpdateEnvParams{ID: id, Name: name})
+	var env database.Environment
+	err = s.ExecTx(ctx, func(q *database.Queries) error {
+		if err := q.LockFlagEnvMatrix(ctx); err != nil {
+			return err
+		}
+		current, err := q.GetEnv(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.Name == name {
+			env = current
+			return nil
+		}
+		e, err := q.UpdateEnv(ctx, database.UpdateEnvParams{ID: id, Name: name})
+		if err != nil {
+			return err
+		}
+		env = e
+		return q.AuditLogEnvRenamed(ctx, database.AuditLogEnvRenamedParams{
+			ActorType:     actor.Type,
+			ActorID:       actor.ID,
+			RequestID:     requestID,
+			OldName:       current.Name,
+			EnvironmentID: e.ID,
+		})
+	})
 	if err != nil {
 		return database.Environment{}, apperr.FromDB(err, "can't update the environment")
 	}

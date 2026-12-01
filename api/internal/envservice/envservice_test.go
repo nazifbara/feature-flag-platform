@@ -464,12 +464,13 @@ func readEnv(t *testing.T, db *sql.DB, id string) envRow {
 	return r
 }
 
-// mustUpdate gives the environment with id the name and returns the
+// mustUpdate gives the environment with id the name as a user and returns the
 // response's environment, failing the test if the call fails or the response
 // carries none.
 func mustUpdate(t *testing.T, client environmentv1connect.EnvironmentServiceClient, id, name string) *environmentv1.Environment {
 	t.Helper()
-	res, err := client.Update(context.Background(), &environmentv1.UpdateRequest{Id: id, Name: name})
+	ctx := asActor(context.Background(), uuid.New(), uuid.NewV7())
+	res, err := client.Update(ctx, &environmentv1.UpdateRequest{Id: id, Name: name})
 	if err != nil {
 		t.Fatalf("Update(%s, %q): %v", id, name, err)
 	}
@@ -1033,23 +1034,28 @@ func TestListWithoutValidationRejectsEmptyToken(t *testing.T) {
 	testutil.WantCode(t, err, connect.CodeInvalidArgument, "invalid page cursor")
 }
 
-// Without the validation interceptor, as for a direct caller, each handler's
-// own parsing still rejects an id that isn't a UUID, before reaching the
-// store: the store here can't reach a database, and would answer Internal.
+// Without the validation interceptor each handler's own parsing still rejects
+// an id that isn't a UUID, before reaching the store: the store here can't
+// reach a database, and would answer Internal. The actor and request ID
+// interceptors stay, since a handler without the values they set is on a
+// misconfigured server and answers Internal before looking at the request.
 func TestHandlersWithoutValidationRejectBadIDs(t *testing.T) {
-	svc := New(newStore(t, testutil.UnreachableDB))
-	ctx := context.Background()
+	client := newClientWith(t, newStore(t, testutil.UnreachableDB),
+		interceptor.NewActorInterceptor(),
+		interceptor.NewRequestIDInterceptor(),
+	)
+	ctx := asActor(context.Background(), uuid.New(), uuid.NewV7())
 	calls := map[string]func(id string) error{
 		"Get": func(id string) error {
-			_, err := svc.Get(ctx, &environmentv1.GetRequest{Id: id})
+			_, err := client.Get(ctx, &environmentv1.GetRequest{Id: id})
 			return err
 		},
 		"Update": func(id string) error {
-			_, err := svc.Update(ctx, &environmentv1.UpdateRequest{Id: id, Name: "production"})
+			_, err := client.Update(ctx, &environmentv1.UpdateRequest{Id: id, Name: "production"})
 			return err
 		},
 		"Delete": func(id string) error {
-			_, err := svc.Delete(ctx, &environmentv1.DeleteRequest{Id: id})
+			_, err := client.Delete(ctx, &environmentv1.DeleteRequest{Id: id})
 			return err
 		},
 	}
@@ -1135,6 +1141,81 @@ func TestCreateWithoutActorOrRequestID(t *testing.T) {
 			// validation doesn't catch it first.
 			unvalidated := newClientWith(t, st, i)
 			_, err = unvalidated.Create(asActor(context.Background(), uuid.New(), uuid.NewV7()), &environmentv1.CreateRequest{Name: "   "})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+		})
+	}
+}
+
+// Update logs who renamed the environment and in which call: the actor and
+// request ID the client named in its headers, with the old name next to the
+// new one.
+func TestUpdateLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	client := newClient(t, newStore(t, os.Getenv("TEST_DB_URL")))
+	testutil.ResetDB(t, db)
+	env := mustCreate(t, client, "staging")
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	_, err := client.Update(asActor(context.Background(), actorID, requestID), &environmentv1.UpdateRequest{Id: env.Id, Name: "qa"})
+	if err != nil {
+		t.Fatalf("Update(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, EnvironmentID, EnvironmentName, EnvironmentOldName string
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, environment_id, environment_name, environment_old_name
+		FROM audit_logs WHERE action = 'environment-renamed'`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.EnvironmentName, &e.EnvironmentOldName); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	want := []entry{{"user", actorID.String(), requestID.String(), env.Id, "qa", "staging"}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Update needs the call's actor and request ID to log the rename, so a server
+// missing either interceptor is misconfigured: the call fails as internal and
+// the environment keeps its name, even for an id that isn't a UUID.
+func TestUpdateWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			env := mustCreate(t, newClient(t, st), "staging")
+			client := newClientWith(t, st, i, validate.NewServerInterceptor())
+			_, err := client.Update(asActor(context.Background(), uuid.New(), uuid.NewV7()), &environmentv1.UpdateRequest{Id: env.Id, Name: "qa"})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			var stored string
+			if err := db.QueryRow("SELECT name FROM environments WHERE id = $1", env.Id).Scan(&stored); err != nil {
+				t.Fatalf("reading the environment: %v", err)
+			}
+			if stored != "staging" {
+				t.Errorf("name = %q after a failed update, want %q", stored, "staging")
+			}
+			// The handler finds the misconfiguration before reading the
+			// request, so even an id that isn't a UUID gets Internal once
+			// validation doesn't catch it first.
+			unvalidated := newClientWith(t, st, i)
+			_, err = unvalidated.Update(asActor(context.Background(), uuid.New(), uuid.NewV7()), &environmentv1.UpdateRequest{Id: "not-a-uuid", Name: "qa"})
 			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
 		})
 	}
