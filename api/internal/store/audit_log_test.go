@@ -178,7 +178,9 @@ type auditEntry struct {
 	FlagID             *uuid.UUID
 	FlagKey            sql.NullString
 	FlagOldKey         sql.NullString
+	OldEnabled         sql.NullBool
 	NewEnabled         sql.NullBool
+	OldFallthrough     sql.NullFloat64
 	NewFallthrough     sql.NullFloat64
 	Action             string
 	CreatedAt          time.Time
@@ -191,7 +193,8 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 	t.Helper()
 	rows, err := store.db.Query(`
 		SELECT actor_type, actor_id, request_id, environment_id, environment_name, environment_old_name, flag_id, flag_key,
-		  flag_old_key, setting_new_enabled, setting_new_fallthrough, action, created_at
+		  flag_old_key, setting_old_enabled, setting_new_enabled, setting_old_fallthrough, setting_new_fallthrough,
+		  action, created_at
 		FROM audit_logs ORDER BY environment_name NULLS FIRST, action, flag_key NULLS FIRST`)
 	if err != nil {
 		t.Fatalf("reading audit logs: %v", err)
@@ -201,7 +204,7 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 	for rows.Next() {
 		var e auditEntry
 		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.EnvironmentName, &e.EnvironmentOldName, &e.FlagID, &e.FlagKey,
-			&e.FlagOldKey, &e.NewEnabled, &e.NewFallthrough, &e.Action, &e.CreatedAt); err != nil {
+			&e.FlagOldKey, &e.OldEnabled, &e.NewEnabled, &e.OldFallthrough, &e.NewFallthrough, &e.Action, &e.CreatedAt); err != nil {
 			t.Fatalf("reading audit logs: %v", err)
 		}
 		entries = append(entries, e)
@@ -803,6 +806,68 @@ func TestAuditLogEnvDeleted(t *testing.T) {
 		got := logDeletion(c)
 		want := []auditEntry{c.envEntry(nil, "environment-deleted", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
 		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// An update is logged once, in its setting's environment and about its flag,
+// with the new values read from the setting next to the old ones passed in,
+// as made by the actor in the call. Both values are logged whichever changed,
+// and other settings have nothing logged.
+func TestAuditLogSettingUpdated(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	on := sql.NullBool{Bool: true, Valid: true}
+	off := sql.NullBool{Bool: false, Valid: true}
+	fall := func(f float64) sql.NullFloat64 { return sql.NullFloat64{Float64: f, Valid: true} }
+	// logUpdate logs c's flag's setting in env as updated from oldEnabled and
+	// oldFallthrough, and returns the entries.
+	logUpdate := func(c flagCreation, env database.Environment, oldEnabled bool, oldFallthrough float32) []auditEntry {
+		t.Helper()
+		err := store.Queries.AuditLogSettingUpdated(ctx, database.AuditLogSettingUpdatedParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID,
+			OldEnabled: oldEnabled, OldFallthrough: oldFallthrough,
+			SettingID: mustSettingID(t, store, c.flag.ID, env.ID),
+		})
+		if err != nil {
+			t.Fatalf("AuditLogSettingUpdated(): %v", err)
+		}
+		return storedAuditEntries(t, store)
+	}
+
+	// setUpFlagCreation leaves staging's setting at true and 0.25, so it's
+	// logged as moved there from the defaults.
+	t.Run("both values changed", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpFlagCreation(t, store)
+		got := logUpdate(c, c.staging, false, 0)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		want := c.entry(&c.staging, "setting-updated", on, fall(0.25), got[0].CreatedAt)
+		want.OldEnabled, want.OldFallthrough = off, fall(0)
+		if diff := cmp.Diff([]auditEntry{want}, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	// The schema needs both values on every entry, so an unchanged one is
+	// logged with the same value on both sides.
+	t.Run("one value changed", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpFlagCreation(t, store)
+		if _, err := store.db.Exec("UPDATE flag_settings SET fallthrough = 0.5 WHERE id = $1",
+			mustSettingID(t, store, c.flag.ID, c.production.ID)); err != nil {
+			t.Fatalf("changing the production setting: %v", err)
+		}
+		got := logUpdate(c, c.production, false, 0)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		want := c.entry(&c.production, "setting-updated", off, fall(0.5), got[0].CreatedAt)
+		want.OldEnabled, want.OldFallthrough = off, fall(0)
+		if diff := cmp.Diff([]auditEntry{want}, got); diff != "" {
 			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
 		}
 	})

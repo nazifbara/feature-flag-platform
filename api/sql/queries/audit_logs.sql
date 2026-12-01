@@ -287,3 +287,44 @@ INSERT INTO audit_logs (
     'environment-deleted',
     clock_timestamp()
 );
+
+-- name: AuditLogSettingUpdated :exec
+-- Logs a setting's new values once, in its environment, next to the values
+-- they replaced, as made by the actor in the call. It reads the new values,
+-- so it runs after the setting is updated; the old ones are gone by then, so
+-- they're passed in. Both values are logged, whichever of them changed.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    environment_id,
+    environment_name,
+    flag_id,
+    flag_key,
+    setting_old_enabled,
+    setting_new_enabled,
+    setting_old_fallthrough,
+    setting_new_fallthrough,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    e.id,
+    e.name,
+    f.id,
+    f.key,
+    sqlc.arg('old_enabled')::boolean,
+    fs.enabled,
+    sqlc.arg('old_fallthrough')::real,
+    fs.fallthrough,
+    'setting-updated',
+    clock_timestamp()
+FROM flag_settings AS fs
+INNER JOIN environments AS e ON fs.environment_id = e.id
+INNER JOIN flags AS f ON fs.flag_id = f.id
+WHERE fs.id = sqlc.arg('setting_id');

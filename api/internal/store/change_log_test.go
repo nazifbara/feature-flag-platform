@@ -255,7 +255,7 @@ func TestWriteLoggingATakenVersionFails(t *testing.T) {
 	}
 	want := matrixState(t, store)
 
-	got, err := store.UpdateFlagSetting(ctx, FlagSettingUpdate{ID: mustSettingID(t, store, flag.ID, env.ID), Enabled: new(true), Fallthrough: new(float32(1))})
+	got, err := store.UpdateFlagSetting(ctx, testRequestID, testActor, FlagSettingUpdate{ID: mustSettingID(t, store, flag.ID, env.ID), Enabled: new(true), Fallthrough: new(float32(1))})
 	wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the flag setting"))
 	if got != (database.FlagSetting{}) {
 		t.Fatalf("UpdateFlagSetting() = %+v on error, want the zero FlagSetting", got)

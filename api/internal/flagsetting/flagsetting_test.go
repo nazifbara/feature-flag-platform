@@ -21,6 +21,7 @@ import (
 	"connectrpc.com/validate"
 	"github.com/google/go-cmp/cmp"
 	"github.com/nazifbara/feature-flag-platform/api/internal/database"
+	"github.com/nazifbara/feature-flag-platform/api/internal/interceptor"
 	"github.com/nazifbara/feature-flag-platform/api/internal/store"
 	"github.com/nazifbara/feature-flag-platform/api/internal/testutil"
 	flagsettingv1 "github.com/nazifbara/feature-flag-platform/gen/go/ffp/flagsetting/v1"
@@ -51,10 +52,30 @@ func newStore(t *testing.T, dbURL string) *store.Store {
 }
 
 // newClient serves a Service backed by st through a real connect server, with
-// the validation interceptor the server runs, and returns a client for it.
+// the actor, request ID and validation interceptors in front of it in the
+// server's order, and returns a client for it.
 func newClient(t *testing.T, st *store.Store) flagsettingv1connect.FlagSettingServiceClient {
 	t.Helper()
-	server := connect.NewServer(validate.NewServerInterceptor())
+	return newClientWith(t, st,
+		interceptor.NewActorInterceptor(),
+		interceptor.NewRequestIDInterceptor(),
+		validate.NewServerInterceptor(),
+	)
+}
+
+// newUnvalidatedClient is newClient without the validation interceptor, as
+// for a caller the proto's rules don't cover, sending its calls as a user.
+func newUnvalidatedClient(t *testing.T, st *store.Store) (flagsettingv1connect.FlagSettingServiceClient, context.Context) {
+	t.Helper()
+	client := newClientWith(t, st, interceptor.NewActorInterceptor(), interceptor.NewRequestIDInterceptor())
+	return client, asActor(context.Background(), uuid.New(), uuid.NewV7())
+}
+
+// newClientWith is newClient with interceptors in front of the Service
+// instead of the server's.
+func newClientWith(t *testing.T, st *store.Store, interceptors ...connect.ServerInterceptor) flagsettingv1connect.FlagSettingServiceClient {
+	t.Helper()
+	server := connect.NewServer(interceptors...)
 	flagsettingv1connect.RegisterFlagSettingServiceHandler(server, New(st))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server)
@@ -63,6 +84,16 @@ func newClient(t *testing.T, st *store.Store) flagsettingv1connect.FlagSettingSe
 	return flagsettingv1connect.NewFlagSettingServiceClient(
 		connect.NewClient(connecthttp.NewTransport(ts.Client(), ts.URL)),
 	)
+}
+
+// asActor gives ctx with headers naming the user actorID as making the call,
+// in the call requestID identifies.
+func asActor(ctx context.Context, actorID, requestID uuid.UUID) context.Context {
+	ctx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set("X-Actor-Id", actorID.String())
+	info.RequestHeader().Set("X-Actor-Type", "user")
+	info.RequestHeader().Set("X-Request-Id", requestID.String())
+	return ctx
 }
 
 // fixture is a flag in an environment, with the setting the store made for
@@ -143,7 +174,7 @@ func mask(paths ...string) *fieldmaskpb.FieldMask {
 // carries none.
 func mustUpdate(t *testing.T, client flagsettingv1connect.FlagSettingServiceClient, req *flagsettingv1.UpdateRequest) *flagsettingv1.FlagSetting {
 	t.Helper()
-	res, err := client.Update(context.Background(), req)
+	res, err := client.Update(asActor(context.Background(), uuid.New(), uuid.NewV7()), req)
 	if err != nil {
 		t.Fatalf("Update(%v): %v", req, err)
 	}
@@ -669,10 +700,11 @@ func TestUpdate(t *testing.T) {
 
 // Without the validation interceptor, the handler's own parse still rejects
 // ids that aren't UUIDs, before reaching the store, naming what the id
-// is for.
+// is for. The actor and request ID interceptors stay, since a handler without
+// the values they set is on a misconfigured server and answers Internal before
+// looking at the request.
 func TestHandlersWithoutValidationRejectBadIDs(t *testing.T) {
-	svc := New(newStore(t, testutil.UnreachableDB))
-	ctx := context.Background()
+	svc, ctx := newUnvalidatedClient(t, newStore(t, testutil.UnreachableDB))
 	calls := map[string]func(id string) error{
 		"Get": func(id string) error {
 			_, err := svc.Get(ctx, &flagsettingv1.GetRequest{Id: id})
@@ -719,8 +751,7 @@ func TestHandlersWithoutValidationRejectBadIDs(t *testing.T) {
 // Without the validation interceptor, the handler's own check still rejects
 // paths that aren't one of the setting's values, before reaching the store.
 func TestUpdateWithoutValidationRejectsUnknownPaths(t *testing.T) {
-	svc := New(newStore(t, testutil.UnreachableDB))
-	ctx := context.Background()
+	svc, ctx := newUnvalidatedClient(t, newStore(t, testutil.UnreachableDB))
 	for _, path := range []string{"", "flag_id", "Enabled", "enabled.value", "*"} {
 		t.Run(fmt.Sprintf("%q", path), func(t *testing.T) {
 			_, err := svc.Update(ctx, &flagsettingv1.UpdateRequest{
@@ -2582,4 +2613,86 @@ func TestListRules(t *testing.T) {
 		_, err := unreachable.ListRules(ctx, &flagsettingv1.ListRulesRequest{FlagSettingId: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"})
 		testutil.WantCode(t, err, connect.CodeInternal, "can't list the flag setting's rules")
 	})
+}
+
+// Update logs who changed the setting and in which call: the actor and request
+// ID the client named in its headers, with the new values next to the old.
+func TestUpdateLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	client := newClient(t, st)
+	testutil.ResetDB(t, db)
+	fx := mustSetUp(t, st, "new-checkout", "production")
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	_, err := client.Update(asActor(context.Background(), actorID, requestID), &flagsettingv1.UpdateRequest{
+		Id: fx.setting.ID.String(), Enabled: true, Fallthrough: 0.5, UpdateMask: mask("enabled", "fallthrough"),
+	})
+	if err != nil {
+		t.Fatalf("Update(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, EnvironmentID, FlagID string
+		OldEnabled, NewEnabled                               bool
+		OldFallthrough, NewFallthrough                       float32
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, environment_id, flag_id,
+		  setting_old_enabled, setting_new_enabled, setting_old_fallthrough, setting_new_fallthrough
+		FROM audit_logs WHERE action = 'setting-updated'`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.FlagID,
+			&e.OldEnabled, &e.NewEnabled, &e.OldFallthrough, &e.NewFallthrough); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	want := []entry{{"user", actorID.String(), requestID.String(), fx.env.ID.String(), fx.flag.ID.String(), false, true, 0, 0.5}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Update needs the call's actor and request ID to log the change, so a server
+// missing either interceptor is misconfigured: the call fails as internal and
+// the setting stays as it was, even for an id that isn't a UUID.
+func TestUpdateWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			fx := mustSetUp(t, st, "new-checkout", "production")
+			before := readSetting(t, db, fx.setting.ID.String())
+			client := newClientWith(t, st, i, validate.NewServerInterceptor())
+			_, err := client.Update(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.UpdateRequest{
+				Id: fx.setting.ID.String(), Enabled: true, UpdateMask: mask("enabled"),
+			})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			if got := readSetting(t, db, fx.setting.ID.String()); got != before {
+				t.Errorf("setting = %+v after a failed update, want %+v", got, before)
+			}
+			// The handler finds the misconfiguration before reading the
+			// request, so even an id that isn't a UUID gets Internal once
+			// validation doesn't catch it first.
+			unvalidated := newClientWith(t, st, i)
+			_, err = unvalidated.Update(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.UpdateRequest{
+				Id: "not-a-uuid", Enabled: true, UpdateMask: mask("enabled"),
+			})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+		})
+	}
 }
