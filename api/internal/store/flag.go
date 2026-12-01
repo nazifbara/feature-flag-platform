@@ -274,9 +274,10 @@ func (s *Store) ArchiveFlag(ctx context.Context, id, requestID uuid.UUID, actor 
 }
 
 // UnarchiveFlag unarchives the flag with id, so its settings and rules can
-// change again, and logs it in every environment. It returns the flag as
-// stored; unarchiving a flag that isn't archived changes and logs nothing.
-func (s *Store) UnarchiveFlag(ctx context.Context, id uuid.UUID) (database.Flag, error) {
+// change again, and logs it in every environment and in the audit log, as made
+// by actor in the call requestID identifies. It returns the flag as stored;
+// unarchiving a flag that isn't archived changes and logs nothing.
+func (s *Store) UnarchiveFlag(ctx context.Context, id, requestID uuid.UUID, actor *Actor) (database.Flag, error) {
 	var flag database.Flag
 	err := s.ExecTx(ctx, func(q *database.Queries) error {
 		if err := q.LockFlagEnvMatrix(ctx); err != nil {
@@ -294,6 +295,14 @@ func (s *Store) UnarchiveFlag(ctx context.Context, id uuid.UUID) (database.Flag,
 			return err
 		}
 		if err := q.IncrementAllEnvVersions(ctx); err != nil {
+			return err
+		}
+		if err := q.AuditLogFlagUnarchived(ctx, database.AuditLogFlagUnarchivedParams{
+			ActorType: actor.Type,
+			ActorID:   actor.ID,
+			RequestID: requestID,
+			FlagID:    id,
+		}); err != nil {
 			return err
 		}
 		if err := q.ChangeLogFlagUnarchived(ctx, id); err != nil {

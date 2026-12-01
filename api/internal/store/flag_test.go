@@ -2776,18 +2776,15 @@ func mustArchiveFlag(t *testing.T, store *Store, id uuid.UUID) {
 	}
 }
 
-// archiveOps are ArchiveFlag, as testActor in testRequestID, and UnarchiveFlag,
-// each with whether the flag it changes starts out archived, the action it
-// logs and its error message.
+// archiveOps are ArchiveFlag and UnarchiveFlag, each with whether the flag it
+// changes starts out archived, the action it logs and its error message.
 var archiveOps = map[string]struct {
-	call     func(*Store, context.Context, uuid.UUID) (database.Flag, error)
+	call     func(*Store, context.Context, uuid.UUID, uuid.UUID, *Actor) (database.Flag, error)
 	archived bool
 	action   string
 	message  string
 }{
-	"ArchiveFlag": {func(s *Store, ctx context.Context, id uuid.UUID) (database.Flag, error) {
-		return s.ArchiveFlag(ctx, id, testRequestID, testActor)
-	}, false, "flag-archived", "can't archive flag"},
+	"ArchiveFlag":   {(*Store).ArchiveFlag, false, "flag-archived", "can't archive flag"},
 	"UnarchiveFlag": {(*Store).UnarchiveFlag, true, "flag-unarchived", "can't unarchive flag"},
 }
 
@@ -2825,7 +2822,7 @@ func TestArchiveFlag(t *testing.T) {
 		t.Run(name+" sets archived", func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
-			got, err := op.call(store, ctx, f.ID)
+			got, err := op.call(store, ctx, f.ID, testRequestID, testActor)
 			if err != nil {
 				t.Fatalf("%s(): %v", name, err)
 			}
@@ -2845,7 +2842,7 @@ func TestArchiveFlag(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			other := mustCreateFlagFor(t, store, op.archived, "dark-mode")
 			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
-			if _, err := op.call(store, ctx, f.ID); err != nil {
+			if _, err := op.call(store, ctx, f.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("%s(): %v", name, err)
 			}
 			if diff := cmp.Diff(other, storedFlag(t, store, other.ID)); diff != "" {
@@ -2863,7 +2860,7 @@ func TestArchiveFlag(t *testing.T) {
 			if op.archived {
 				mustArchiveFlag(t, store, f.ID)
 			}
-			if _, err := op.call(store, ctx, f.ID); err != nil {
+			if _, err := op.call(store, ctx, f.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("%s(): %v", name, err)
 			}
 			if diff := cmp.Diff(s, storedFlagSetting(t, store, s.ID)); diff != "" {
@@ -2881,7 +2878,7 @@ func TestArchiveFlag(t *testing.T) {
 				t.Fatalf("DeleteFlag(): %v", err)
 			}
 			for _, id := range []uuid.UUID{gone.ID, uuid.New(), uuid.Nil()} {
-				got, err := op.call(store, ctx, id)
+				got, err := op.call(store, ctx, id, testRequestID, testActor)
 				wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, op.message))
 				if got != (database.Flag{}) {
 					t.Fatalf("%s() = %+v on error, want the zero Flag", name, got)
@@ -2899,7 +2896,7 @@ func TestArchiveFlag(t *testing.T) {
 			f := mustCreateFlagFor(t, store, !op.archived, "new-checkout")
 			envBefore := mustGetEnv(t, store, env.ID)
 			logsBefore := changeLogCount(t, store)
-			got, err := op.call(store, ctx, f.ID)
+			got, err := op.call(store, ctx, f.ID, testRequestID, testActor)
 			if err != nil {
 				t.Fatalf("%s(): %v", name, err)
 			}
@@ -2925,7 +2922,7 @@ func TestArchiveFlag(t *testing.T) {
 			envBefore := mustGetEnv(t, store, env.ID)
 			logsBefore := changeLogCount(t, store)
 			rejectArchivedChange(t, store, op.archived)
-			got, err := op.call(store, ctx, f.ID)
+			got, err := op.call(store, ctx, f.ID, testRequestID, testActor)
 			wantConnectErr(t, err, connect.NewError(connect.CodeInternal, op.message))
 			if got != (database.Flag{}) {
 				t.Errorf("%s() = %+v on error, want the zero Flag", name, got)
@@ -2951,7 +2948,7 @@ func TestArchiveFlag(t *testing.T) {
 			if !storedFlag(t, store, f.ID).Archived {
 				t.Fatal("flag not archived after ArchiveFlag()")
 			}
-			if _, err := store.UnarchiveFlag(ctx, f.ID); err != nil {
+			if _, err := store.UnarchiveFlag(ctx, f.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("UnarchiveFlag(): %v", err)
 			}
 			if storedFlag(t, store, f.ID).Archived {
@@ -2982,7 +2979,7 @@ func TestArchiveFlagBumpsEnvVersions(t *testing.T) {
 			newer := mustCreateEnv(t, store, "production")
 			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
 			before := []database.Environment{mustGetEnv(t, store, older.ID), mustGetEnv(t, store, newer.ID)}
-			if _, err := op.call(store, ctx, f.ID); err != nil {
+			if _, err := op.call(store, ctx, f.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("%s(): %v", name, err)
 			}
 			for _, env := range before {
@@ -3000,7 +2997,7 @@ func TestArchiveFlagBumpsEnvVersions(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			env := mustCreateEnv(t, store, "production")
 			want := mustGetEnv(t, store, env.ID)
-			if _, err := op.call(store, ctx, uuid.New()); err == nil {
+			if _, err := op.call(store, ctx, uuid.New(), testRequestID, testActor); err == nil {
 				t.Fatalf("%s() = nil error for a missing flag", name)
 			}
 			if diff := cmp.Diff(want, mustGetEnv(t, store, env.ID)); diff != "" {
@@ -3013,7 +3010,7 @@ func TestArchiveFlagBumpsEnvVersions(t *testing.T) {
 			mustCreateEnv(t, store, "production")
 			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
 			rejectEnvBumps(t, store)
-			got, err := op.call(store, ctx, f.ID)
+			got, err := op.call(store, ctx, f.ID, testRequestID, testActor)
 			wantConnectErr(t, err, connect.NewError(connect.CodeInternal, op.message))
 			if got != (database.Flag{}) {
 				t.Errorf("%s() = %+v on error, want the zero Flag", name, got)
@@ -3040,7 +3037,7 @@ func TestArchiveFlagLogsChange(t *testing.T) {
 			mustCreateFlag(t, store, "dark-mode")
 			newer := mustCreateEnv(t, store, "production")
 			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
-			if _, err := op.call(store, ctx, f.ID); err != nil {
+			if _, err := op.call(store, ctx, f.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("%s(): %v", name, err)
 			}
 			var want []database.ChangeLog
@@ -3071,7 +3068,7 @@ func TestArchiveFlagLogsChange(t *testing.T) {
 				mustCreateEnv(t, store, env)
 			}
 			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
-			if _, err := op.call(store, ctx, f.ID); err != nil {
+			if _, err := op.call(store, ctx, f.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("%s(): %v", name, err)
 			}
 			logs := storedChangeLogsFor(t, store, op.action)
@@ -3088,7 +3085,7 @@ func TestArchiveFlagLogsChange(t *testing.T) {
 		t.Run(name+" no environments to log", func(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
-			if _, err := op.call(store, ctx, f.ID); err != nil {
+			if _, err := op.call(store, ctx, f.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("%s(): %v", name, err)
 			}
 			if n := len(storedChangeLogsFor(t, store, op.action)); n != 0 {
@@ -3100,7 +3097,7 @@ func TestArchiveFlagLogsChange(t *testing.T) {
 			testutil.ResetDB(t, store.db)
 			mustCreateEnv(t, store, "production")
 			before := changeLogCount(t, store)
-			if _, err := op.call(store, ctx, uuid.New()); err == nil {
+			if _, err := op.call(store, ctx, uuid.New(), testRequestID, testActor); err == nil {
 				t.Fatalf("%s() = nil error for a missing flag", name)
 			}
 			if got := changeLogCount(t, store); got != before {
@@ -3116,7 +3113,7 @@ func TestArchiveFlagLogsChange(t *testing.T) {
 			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
 			before := mustGetEnv(t, store, env.ID)
 			rejectNewChangeLogs(t, store)
-			got, err := op.call(store, ctx, f.ID)
+			got, err := op.call(store, ctx, f.ID, testRequestID, testActor)
 			wantConnectErr(t, err, connect.NewError(connect.CodeInternal, op.message))
 			if got != (database.Flag{}) {
 				t.Errorf("%s() = %+v on error, want the zero Flag", name, got)
@@ -3131,8 +3128,8 @@ func TestArchiveFlagLogsChange(t *testing.T) {
 	}
 }
 
-// An archiving is audit logged once, with the flag's key, as made by the actor
-// in the call, so the log says who froze the flag.
+// Archiving and unarchiving are audit logged once, with the flag's key, as made
+// by the actor in the call, so the log says who froze or thawed the flag.
 func TestArchiveFlagLogsAudit(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
@@ -3140,104 +3137,105 @@ func TestArchiveFlagLogsAudit(t *testing.T) {
 	actor := &Actor{Type: "user", ID: uuid.New()}
 	requestID := uuid.NewV7()
 
-	// Other flags are set up as testActor, so a request ID of its own picks
-	// out actor's entries.
-	t.Run("one entry for the archiving", func(t *testing.T) {
-		testutil.ResetDB(t, store.db)
-		mustCreateEnv(t, store, "production")
-		mustCreateEnv(t, store, "staging")
-		mustCreateFlag(t, store, "dark-mode")
-		f := mustCreateFlag(t, store, "new-checkout")
-		before := auditLogCount(t, store)
-		if _, err := store.ArchiveFlag(ctx, f.ID, requestID, actor); err != nil {
-			t.Fatalf("ArchiveFlag(): %v", err)
-		}
-		var got []auditEntry
-		for _, e := range storedAuditEntries(t, store) {
-			if e.RequestID == requestID {
-				got = append(got, e)
+	for name, op := range archiveOps {
+		// Other flags are set up as testActor, so a request ID of its own
+		// picks out actor's entries.
+		t.Run(name+" one entry", func(t *testing.T) {
+			testutil.ResetDB(t, store.db)
+			mustCreateEnv(t, store, "production")
+			mustCreateEnv(t, store, "staging")
+			mustCreateFlagFor(t, store, op.archived, "dark-mode")
+			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
+			before := auditLogCount(t, store)
+			if _, err := op.call(store, ctx, f.ID, requestID, actor); err != nil {
+				t.Fatalf("%s(): %v", name, err)
 			}
-		}
-		if len(got) != 1 {
-			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
-		}
-		want := []auditEntry{{
-			ActorType: "user", ActorID: actor.ID, RequestID: requestID,
-			FlagID:  &f.ID,
-			FlagKey: sql.NullString{String: "new-checkout", Valid: true},
-			Action:  "flag-archived", CreatedAt: got[0].CreatedAt,
-		}}
-		if diff := cmp.Diff(want, got); diff != "" {
-			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
-		}
-		if n := auditLogCount(t, store); n != before+1 {
-			t.Errorf("%d audit log entries, want %d: other flags or the settings were logged", n, before+1)
-		}
-	})
+			var got []auditEntry
+			for _, e := range storedAuditEntries(t, store) {
+				if e.RequestID == requestID {
+					got = append(got, e)
+				}
+			}
+			if len(got) != 1 {
+				t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+			}
+			want := []auditEntry{{
+				ActorType: "user", ActorID: actor.ID, RequestID: requestID,
+				FlagID:  &f.ID,
+				FlagKey: sql.NullString{String: "new-checkout", Valid: true},
+				Action:  op.action, CreatedAt: got[0].CreatedAt,
+			}}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+			}
+			if n := auditLogCount(t, store); n != before+1 {
+				t.Errorf("%d audit log entries, want %d: other flags or the settings were logged", n, before+1)
+			}
+		})
 
-	// Nothing changed, so nobody changed anything.
-	t.Run("already archived logs nothing", func(t *testing.T) {
-		testutil.ResetDB(t, store.db)
-		mustCreateEnv(t, store, "production")
-		f := mustCreateFlag(t, store, "new-checkout")
-		mustArchiveFlag(t, store, f.ID)
-		before := auditLogCount(t, store)
-		if _, err := store.ArchiveFlag(ctx, f.ID, requestID, actor); err != nil {
-			t.Fatalf("ArchiveFlag(): %v", err)
-		}
-		if n := auditLogCount(t, store); n != before {
-			t.Errorf("%d audit log entries, want %d", n, before)
-		}
-	})
+		// Nothing changed, so nobody changed anything.
+		t.Run(name+" no change logs nothing", func(t *testing.T) {
+			testutil.ResetDB(t, store.db)
+			mustCreateEnv(t, store, "production")
+			f := mustCreateFlagFor(t, store, !op.archived, "new-checkout")
+			before := auditLogCount(t, store)
+			if _, err := op.call(store, ctx, f.ID, requestID, actor); err != nil {
+				t.Fatalf("%s(): %v", name, err)
+			}
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries, want %d", n, before)
+			}
+		})
 
-	t.Run("not found logs nothing", func(t *testing.T) {
-		testutil.ResetDB(t, store.db)
-		mustCreateEnv(t, store, "production")
-		before := auditLogCount(t, store)
-		_, err := store.ArchiveFlag(ctx, uuid.New(), requestID, actor)
-		wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't archive flag"))
-		if n := auditLogCount(t, store); n != before {
-			t.Errorf("%d audit log entries, want %d", n, before)
-		}
-	})
+		t.Run(name+" not found logs nothing", func(t *testing.T) {
+			testutil.ResetDB(t, store.db)
+			mustCreateEnv(t, store, "production")
+			before := auditLogCount(t, store)
+			_, err := op.call(store, ctx, uuid.New(), requestID, actor)
+			wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, op.message))
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries, want %d", n, before)
+			}
+		})
 
-	t.Run("failed change log logs nothing", func(t *testing.T) {
-		testutil.ResetDB(t, store.db)
-		mustCreateEnv(t, store, "production")
-		f := mustCreateFlag(t, store, "new-checkout")
-		before := auditLogCount(t, store)
-		rejectNewChangeLogs(t, store)
-		if _, err := store.ArchiveFlag(ctx, f.ID, requestID, actor); err == nil {
-			t.Fatal("ArchiveFlag() = nil error, want it to fail")
-		}
-		if n := auditLogCount(t, store); n != before {
-			t.Fatalf("%d audit log entries, want %d", n, before)
-		}
-	})
+		t.Run(name+" failed change log logs nothing", func(t *testing.T) {
+			testutil.ResetDB(t, store.db)
+			mustCreateEnv(t, store, "production")
+			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
+			before := auditLogCount(t, store)
+			rejectNewChangeLogs(t, store)
+			if _, err := op.call(store, ctx, f.ID, requestID, actor); err == nil {
+				t.Fatalf("%s() = nil error, want it to fail", name)
+			}
+			if n := auditLogCount(t, store); n != before {
+				t.Fatalf("%d audit log entries, want %d", n, before)
+			}
+		})
 
-	// An archiving nobody is on record as making doesn't happen.
-	t.Run("failed audit log keeps the flag unarchived", func(t *testing.T) {
-		testutil.ResetDB(t, store.db)
-		env := mustCreateEnv(t, store, "production")
-		f := mustCreateFlag(t, store, "new-checkout")
-		before := mustGetEnv(t, store, env.ID)
-		changeLogsBefore := changeLogCount(t, store)
-		rejectNewAuditLogs(t, store)
-		got, err := store.ArchiveFlag(ctx, f.ID, requestID, actor)
-		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't archive flag"))
-		if got != (database.Flag{}) {
-			t.Errorf("ArchiveFlag() = %+v on error, want the zero Flag", got)
-		}
-		if diff := cmp.Diff(f, storedFlag(t, store, f.ID)); diff != "" {
-			t.Errorf("flag changed after a failed audit log (-want +got):\n%s", diff)
-		}
-		if diff := cmp.Diff(before, mustGetEnv(t, store, env.ID)); diff != "" {
-			t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
-		}
-		if n := changeLogCount(t, store); n != changeLogsBefore {
-			t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
-		}
-	})
+		// A change nobody is on record as making doesn't happen.
+		t.Run(name+" failed audit log keeps the flag", func(t *testing.T) {
+			testutil.ResetDB(t, store.db)
+			env := mustCreateEnv(t, store, "production")
+			f := mustCreateFlagFor(t, store, op.archived, "new-checkout")
+			before := mustGetEnv(t, store, env.ID)
+			changeLogsBefore := changeLogCount(t, store)
+			rejectNewAuditLogs(t, store)
+			got, err := op.call(store, ctx, f.ID, requestID, actor)
+			wantConnectErr(t, err, connect.NewError(connect.CodeInternal, op.message))
+			if got != (database.Flag{}) {
+				t.Errorf("%s() = %+v on error, want the zero Flag", name, got)
+			}
+			if diff := cmp.Diff(f, storedFlag(t, store, f.ID)); diff != "" {
+				t.Errorf("flag changed after a failed audit log (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(before, mustGetEnv(t, store, env.ID)); diff != "" {
+				t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+			}
+			if n := changeLogCount(t, store); n != changeLogsBefore {
+				t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
+			}
+		})
+	}
 }
 
 func TestArchiveFlagReportsErrors(t *testing.T) {
@@ -3259,7 +3257,7 @@ func TestArchiveFlagReportsErrors(t *testing.T) {
 		} {
 			t.Run(name+" "+ctxName, func(t *testing.T) {
 				before := storedFlag(t, store, f.ID)
-				got, err := op.call(store, test.ctx, f.ID)
+				got, err := op.call(store, test.ctx, f.ID, testRequestID, testActor)
 				wantConnectErr(t, err, connect.NewError(test.code, op.message))
 				if got != (database.Flag{}) {
 					t.Fatalf("%s() = %+v on error, want the zero Flag", name, got)
@@ -3277,7 +3275,7 @@ func TestArchiveFlagReportsErrors(t *testing.T) {
 			t.Fatalf("closing the database: %v", err)
 		}
 		for name, op := range archiveOps {
-			got, err := op.call(store, context.Background(), f.ID)
+			got, err := op.call(store, context.Background(), f.ID, testRequestID, testActor)
 			wantConnectErr(t, err, connect.NewError(connect.CodeInternal, op.message))
 			if got != (database.Flag{}) {
 				t.Errorf("%s() = %+v on error, want the zero Flag", name, got)

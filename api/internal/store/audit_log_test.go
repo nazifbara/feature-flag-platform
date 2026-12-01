@@ -519,3 +519,64 @@ func TestAuditLogFlagArchived(t *testing.T) {
 		}
 	})
 }
+
+// An unarchiving is logged once, in no environment, with the flag's key, as
+// made by the actor in the call, whatever environments there are. Its settings
+// and other flags have nothing logged, and neither does a flag still archived.
+func TestAuditLogFlagUnarchived(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	logUnarchiving := func(c flagCreation) []auditEntry {
+		t.Helper()
+		err := store.Queries.AuditLogFlagUnarchived(ctx, database.AuditLogFlagUnarchivedParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, FlagID: c.flag.ID,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogFlagUnarchived(): %v", err)
+		}
+		return storedAuditEntries(t, store)
+	}
+
+	// A new flag isn't archived, as after UnarchiveFlag.
+	t.Run("with environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpFlagCreation(t, store)
+		got := logUnarchiving(c)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		want := []auditEntry{c.entry(nil, "flag-unarchived", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("without environments", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		flag, err := store.Queries.CreateFlag(ctx, database.CreateFlagParams{Key: "new-checkout", Salt: "salt"})
+		if err != nil {
+			t.Fatalf("inserting the flag: %v", err)
+		}
+		c := flagCreation{flag: flag, actorID: uuid.New(), requestID: uuid.NewV7()}
+		got := logUnarchiving(c)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		want := []auditEntry{c.entry(nil, "flag-unarchived", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	// Logging an unarchiving that didn't happen would put it on record as made.
+	t.Run("flag still archived", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpFlagCreation(t, store)
+		if _, err := store.db.Exec("UPDATE flags SET archived = true WHERE id = $1", c.flag.ID); err != nil {
+			t.Fatalf("archiving the flag: %v", err)
+		}
+		if got := logUnarchiving(c); len(got) != 0 {
+			t.Errorf("%d audit log entries, want 0: %+v", len(got), got)
+		}
+	})
+}

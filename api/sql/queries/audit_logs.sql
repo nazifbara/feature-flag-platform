@@ -142,3 +142,30 @@ SELECT
     clock_timestamp()
 FROM flags AS f
 WHERE f.id = sqlc.arg('flag_id') AND f.archived;
+
+-- name: AuditLogFlagUnarchived :exec
+-- Logs a flag's unarchiving once, as made by the actor in the call, whatever
+-- environments there are. It reads the flag's key, which unarchiving leaves as
+-- it was, and only logs a flag that isn't archived, so it runs after the flag
+-- is unarchived and logs nothing for one that's still archived.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    flag_id,
+    flag_key,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    f.id,
+    f.key,
+    'flag-unarchived',
+    clock_timestamp()
+FROM flags AS f
+WHERE f.id = sqlc.arg('flag_id') AND NOT f.archived;
