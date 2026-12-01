@@ -755,3 +755,55 @@ func TestAuditLogEnvRenamed(t *testing.T) {
 		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
 	}
 }
+
+// A deletion is logged once, naming no flag, with the environment's id and
+// name as passed in, as made by the actor in the call, whatever flags there
+// were. Its settings and other environments have nothing logged.
+func TestAuditLogEnvDeleted(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// logDeletion deletes c's environment, as DeleteEnv does before logging,
+	// logs it and returns the entries, failing unless there's exactly one.
+	logDeletion := func(c envCreation) []auditEntry {
+		t.Helper()
+		if _, err := store.db.Exec("DELETE FROM environments WHERE id = $1", c.env.ID); err != nil {
+			t.Fatalf("deleting the environment: %v", err)
+		}
+		err := store.Queries.AuditLogEnvDeleted(ctx, database.AuditLogEnvDeletedParams{
+			ActorType: "user", ActorID: c.actorID, RequestID: c.requestID,
+			EnvironmentID: c.env.ID, EnvironmentName: c.env.Name,
+		})
+		if err != nil {
+			t.Fatalf("AuditLogEnvDeleted(): %v", err)
+		}
+		got := storedAuditEntries(t, store)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+		}
+		return got
+	}
+
+	t.Run("with flags", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		c := setUpEnvCreation(t, store)
+		got := logDeletion(c)
+		want := []auditEntry{c.envEntry(nil, "environment-deleted", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("without flags", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env, err := store.Queries.CreateEnv(ctx, "production")
+		if err != nil {
+			t.Fatalf("inserting the environment: %v", err)
+		}
+		c := envCreation{env: env, actorID: uuid.New(), requestID: uuid.NewV7()}
+		got := logDeletion(c)
+		want := []auditEntry{c.envEntry(nil, "environment-deleted", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+	})
+}

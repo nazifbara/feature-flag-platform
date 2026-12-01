@@ -1206,7 +1206,7 @@ func TestCreateRuleWhileOwnerIsDeleted(t *testing.T) {
 			return err
 		},
 		"DeleteEnv": func(setting database.FlagSetting) error {
-			_, err := store.DeleteEnv(ctx, setting.EnvironmentID)
+			_, err := store.DeleteEnv(ctx, setting.EnvironmentID, testRequestID, testActor)
 			return err
 		},
 	}
@@ -1542,7 +1542,7 @@ func TestRuleWritesWhileOwnerIsDeleted(t *testing.T) {
 			return err
 		},
 		"DeleteEnv": func(setting database.FlagSetting) error {
-			_, err := store.DeleteEnv(ctx, setting.EnvironmentID)
+			_, err := store.DeleteEnv(ctx, setting.EnvironmentID, testRequestID, testActor)
 			return err
 		},
 	}
@@ -2705,7 +2705,7 @@ func TestRulesDeletedWithOwner(t *testing.T) {
 
 	t.Run("deleting an environment", func(t *testing.T) {
 		setting, kept := setup(t)
-		if _, err := store.DeleteEnv(ctx, setting.EnvironmentID); err != nil {
+		if _, err := store.DeleteEnv(ctx, setting.EnvironmentID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		wantOnly(t, kept)
@@ -2900,7 +2900,7 @@ func TestGetRule(t *testing.T) {
 	t.Run("rule of a deleted environment", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Clauses: json.RawMessage(validClauses)})
-		if _, err := store.DeleteEnv(ctx, setting.EnvironmentID); err != nil {
+		if _, err := store.DeleteEnv(ctx, setting.EnvironmentID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		_, err := store.GetRule(ctx, rule.ID)
@@ -3118,7 +3118,7 @@ func TestListRulesBySetting(t *testing.T) {
 			return err
 		},
 		"environment": func(setting database.FlagSetting) error {
-			_, err := store.DeleteEnv(ctx, setting.EnvironmentID)
+			_, err := store.DeleteEnv(ctx, setting.EnvironmentID, testRequestID, testActor)
 			return err
 		},
 	}

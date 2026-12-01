@@ -158,9 +158,10 @@ func (s *Store) ListEnvs(ctx context.Context, cursor *EnvsCursor) ([]database.En
 }
 
 // DeleteEnv deletes the environment with the given id, along with its settings
-// and their rules, logs the deletion at the version after the one it was at, and
+// and their rules, logs the deletion at the version after the one it was at and
+// in the audit log, as made by actor in the call requestID identifies, and
 // returns it as it was.
-func (s *Store) DeleteEnv(ctx context.Context, id uuid.UUID) (database.Environment, error) {
+func (s *Store) DeleteEnv(ctx context.Context, id, requestID uuid.UUID, actor *Actor) (database.Environment, error) {
 	var env database.Environment
 	err := s.ExecTx(ctx, func(q *database.Queries) error {
 		if err := q.LockFlagEnvMatrix(ctx); err != nil {
@@ -171,6 +172,15 @@ func (s *Store) DeleteEnv(ctx context.Context, id uuid.UUID) (database.Environme
 			return err
 		}
 		env = e
+		if err := q.AuditLogEnvDeleted(ctx, database.AuditLogEnvDeletedParams{
+			ActorType:       actor.Type,
+			ActorID:         actor.ID,
+			RequestID:       requestID,
+			EnvironmentID:   e.ID,
+			EnvironmentName: e.Name,
+		}); err != nil {
+			return err
+		}
 		return q.ChangeLogEnvironmentDeleted(ctx, database.ChangeLogEnvironmentDeletedParams{
 			EnvironmentID: e.ID,
 			Version:       e.Version + 1,
