@@ -116,7 +116,7 @@ func TestFlagSettingsDeletedWithOwner(t *testing.T) {
 
 	t.Run("deleting an environment", func(t *testing.T) {
 		_, _, env, otherEnv := setup(t)
-		if _, err := store.DeleteEnv(ctx, env.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		if n := countWhere(t, "environment_id", env.ID); n != 0 {
@@ -207,7 +207,7 @@ func TestGetFlagSetting(t *testing.T) {
 
 	t.Run("deleted environment", func(t *testing.T) {
 		env := mustCreateEnv(t, store, "qa")
-		if _, err := store.DeleteEnv(ctx, env.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		_, err := store.GetFlagSetting(ctx, database.GetFlagSettingParams{FlagID: flags[0].ID, EnvironmentID: env.ID})
@@ -322,7 +322,7 @@ func TestGetFlagSettingByID(t *testing.T) {
 	t.Run("deleted environment", func(t *testing.T) {
 		env := mustCreateEnv(t, store, "qa")
 		id := mustSettingID(t, store, flags[0].ID, env.ID)
-		if _, err := store.DeleteEnv(ctx, env.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		_, err := store.GetFlagSettingByID(ctx, id)
@@ -908,7 +908,7 @@ func TestListSettingsByFlag(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		flag := mustCreateFlag(t, store, "new-checkout")
 		envs := []database.Environment{mustCreateEnv(t, store, "staging"), mustCreateEnv(t, store, "production")}
-		if _, err := store.DeleteEnv(ctx, envs[0].ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, envs[0].ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		if diff := cmp.Diff([]string{"production"}, envNames(t, list(t, flag.ID), envs)); diff != "" {
@@ -1369,7 +1369,7 @@ func TestSettingForEveryPair(t *testing.T) {
 		t.Fatalf("DeleteFlag(): %v", err)
 	}
 	wantSettingForEveryPair(t, store)
-	if _, err := store.DeleteEnv(ctx, staging.ID); err != nil {
+	if _, err := store.DeleteEnv(ctx, staging.ID, testRequestID, testActor); err != nil {
 		t.Fatalf("DeleteEnv(): %v", err)
 	}
 	wantSettingForEveryPair(t, store)
@@ -1566,7 +1566,7 @@ func TestWritesWaitForMatrixLock(t *testing.T) {
 			return err
 		},
 		"DeleteEnv": func(_ database.Flag, env database.Environment) error {
-			_, err := store.DeleteEnv(ctx, env.ID)
+			_, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor)
 			return err
 		},
 		"UpdateFlagSetting": func(flag database.Flag, env database.Environment) error {
@@ -1634,7 +1634,7 @@ func TestWritesCanceledWhileWaitingForMatrixLock(t *testing.T) {
 			return err
 		}, "can't create the environment"},
 		"DeleteEnv": {func(ctx context.Context, f fixture) error {
-			_, err := store.DeleteEnv(ctx, f.env.ID)
+			_, err := store.DeleteEnv(ctx, f.env.ID, testRequestID, testActor)
 			return err
 		}, "can't delete the environment"},
 		"CreateFlag": {func(ctx context.Context, _ fixture) error {
@@ -1715,7 +1715,7 @@ func TestDeleteFlagAndDeleteEnvRacing(t *testing.T) {
 			errs <- err
 		}()
 		go func() {
-			_, err := store.DeleteEnv(ctx, env.ID)
+			_, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor)
 			errs <- err
 		}()
 		for range 2 {
@@ -2177,7 +2177,7 @@ func TestUpdateFlagSettingWhileOwnerIsDeleted(t *testing.T) {
 			return err
 		},
 		"DeleteEnv": func(_ database.Flag, env database.Environment) error {
-			_, err := store.DeleteEnv(ctx, env.ID)
+			_, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor)
 			return err
 		},
 	}

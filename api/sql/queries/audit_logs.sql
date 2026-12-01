@@ -263,3 +263,27 @@ SELECT
     clock_timestamp()
 FROM environments AS e
 WHERE e.id = sqlc.arg('environment_id');
+
+-- name: AuditLogEnvDeleted :exec
+-- Logs an environment's deletion once, naming no flag, as made by the actor in
+-- the call. The environment is gone by then, so its id and name are passed in.
+-- Its settings and their rules go with it without entries of their own.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    environment_id,
+    environment_name,
+    action,
+    created_at
+) VALUES (
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    sqlc.arg('environment_id')::uuid,
+    sqlc.arg('environment_name')::varchar,
+    'environment-deleted',
+    clock_timestamp()
+);

@@ -259,7 +259,7 @@ func TestGet(t *testing.T) {
 		// Settings go with their environment.
 		"a setting of a deleted environment": func(t *testing.T) string {
 			f := mustSetUp(t, st, "new-checkout", "production")
-			if _, err := st.DeleteEnv(ctx, f.env.ID); err != nil {
+			if _, err := st.DeleteEnv(ctx, f.env.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("DeleteEnv(): %v", err)
 			}
 			return f.setting.ID.String()

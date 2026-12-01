@@ -104,16 +104,27 @@ func (s *Service) Update(ctx context.Context, req *environmentv1.UpdateRequest) 
 }
 
 // Delete removes the environment with the requested id, which the store does
-// with its settings and their rules, logging the deletion for SDKs syncing
-// it, and returns the environment as it was. As in Get, the proto's rules
-// reject an id that isn't a UUID, and parsing it again guards against a
-// caller without them. An id no environment has gives NotFound.
+// with its settings and their rules, logging the deletion for SDKs syncing it
+// and in the audit log, as made by the call's actor in the call, and returns
+// the environment as it was. Without the actor or request ID it fails as
+// internal. As in Get, the proto's rules reject an id that isn't a UUID, and
+// parsing it again guards against a caller without them. An id no environment
+// has gives NotFound.
 func (s *Service) Delete(ctx context.Context, req *environmentv1.DeleteRequest) (*environmentv1.DeleteResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	envID, err := utils.ParseID(req.Id, "environment")
 	if err != nil {
 		return nil, err
 	}
-	env, err := s.store.DeleteEnv(ctx, envID)
+	env, err := s.store.DeleteEnv(ctx, envID, requestID, actor)
 	if err != nil {
 		return nil, err
 	}

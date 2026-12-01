@@ -797,7 +797,7 @@ func TestListEnvsPages(t *testing.T) {
 		mustCreateEnv(t, store, "staging")
 		b := mustCreateEnv(t, store, "production")
 		mustCreateEnv(t, store, "development")
-		if _, err := store.DeleteEnv(ctx, b.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, b.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		got, _ := listEnvsPage(t, store, cursorAt(b))
@@ -1340,7 +1340,7 @@ func TestDeleteEnv(t *testing.T) {
 	t.Run("deletes and returns the environment as it was", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		env := mustCreateEnv(t, store, "staging")
-		got, err := store.DeleteEnv(ctx, env.ID)
+		got, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
@@ -1357,7 +1357,7 @@ func TestDeleteEnv(t *testing.T) {
 		dev := mustCreateEnv(t, store, "development")
 		staging := mustCreateEnv(t, store, "staging")
 		prod := mustCreateEnv(t, store, "production")
-		if _, err := store.DeleteEnv(ctx, staging.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, staging.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		for _, env := range []database.Environment{dev, prod} {
@@ -1373,10 +1373,10 @@ func TestDeleteEnv(t *testing.T) {
 	t.Run("deleting twice is not found", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		env := mustCreateEnv(t, store, "staging")
-		if _, err := store.DeleteEnv(ctx, env.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv() first call: %v", err)
 		}
-		got, err := store.DeleteEnv(ctx, env.ID)
+		got, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor)
 		wantConnectErr(t, err, notFound)
 		if got != (database.Environment{}) {
 			t.Fatalf("DeleteEnv() = %+v on error, want the zero Environment", got)
@@ -1388,7 +1388,7 @@ func TestDeleteEnv(t *testing.T) {
 		mustCreateEnv(t, store, "development")
 		mustCreateEnv(t, store, "production")
 		for _, id := range []uuid.UUID{uuid.New(), uuid.Nil()} {
-			_, err := store.DeleteEnv(ctx, id)
+			_, err := store.DeleteEnv(ctx, id, testRequestID, testActor)
 			wantConnectErr(t, err, notFound)
 		}
 		if diff := cmp.Diff([]string{"development", "production"}, names(t)); diff != "" {
@@ -1401,7 +1401,7 @@ func TestDeleteEnv(t *testing.T) {
 	t.Run("name can be reused", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		old := mustCreateEnv(t, store, "staging")
-		if _, err := store.DeleteEnv(ctx, old.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, old.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		reborn := mustCreateEnv(t, store, "Staging")
@@ -1417,7 +1417,7 @@ func TestDeleteEnv(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		staging := mustCreateEnv(t, store, "staging")
 		mustCreateEnv(t, store, "production")
-		if _, err := store.DeleteEnv(ctx, staging.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, staging.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		mustCreateEnv(t, store, "staging")
@@ -1463,7 +1463,7 @@ func TestDeleteEnvLogsChange(t *testing.T) {
 		mustCreateFlag(t, store, "dark-mode")
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		before := changeLogCount(t, store)
-		if _, err := store.DeleteEnv(ctx, env.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		want := []database.ChangeLog{{
@@ -1491,7 +1491,7 @@ func TestDeleteEnvLogsChange(t *testing.T) {
 		if len(earlier) == 0 {
 			t.Fatal("no earlier entries, want some")
 		}
-		if _, err := store.DeleteEnv(ctx, setting.EnvironmentID); err != nil {
+		if _, err := store.DeleteEnv(ctx, setting.EnvironmentID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		logs := queryChangeLogs(t, store, "environment_id = $1", setting.EnvironmentID)
@@ -1535,7 +1535,7 @@ func TestDeleteEnvLogsChange(t *testing.T) {
 			for _, w := range writes {
 				go func() { errs <- w() }()
 			}
-			if _, err := store.DeleteEnv(ctx, setting.EnvironmentID); err != nil {
+			if _, err := store.DeleteEnv(ctx, setting.EnvironmentID, testRequestID, testActor); err != nil {
 				t.Fatalf("DeleteEnv(): %v", err)
 			}
 			for range writes {
@@ -1566,7 +1566,7 @@ func TestDeleteEnvLogsChange(t *testing.T) {
 		errs := make(chan error, racers)
 		for range racers {
 			go func() {
-				_, err := store.DeleteEnv(ctx, env.ID)
+				_, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor)
 				errs <- err
 			}()
 		}
@@ -1582,12 +1582,12 @@ func TestDeleteEnvLogsChange(t *testing.T) {
 	t.Run("not found logs nothing", func(t *testing.T) {
 		testutil.ResetDB(t, store.db)
 		env := mustCreateEnv(t, store, "production")
-		if _, err := store.DeleteEnv(ctx, env.ID); err != nil {
+		if _, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteEnv(): %v", err)
 		}
 		before := changeLogCount(t, store)
 		for _, id := range []uuid.UUID{env.ID, uuid.New(), uuid.Nil()} {
-			_, err := store.DeleteEnv(ctx, id)
+			_, err := store.DeleteEnv(ctx, id, testRequestID, testActor)
 			wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't delete the environment"))
 			if got := changeLogCount(t, store); got != before {
 				t.Fatalf("%d entries after deleting %v, want %d", got, id, before)
@@ -1603,7 +1603,7 @@ func TestDeleteEnvLogsChange(t *testing.T) {
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		want := matrixState(t, store)
 		rejectNewChangeLogs(t, store)
-		got, err := store.DeleteEnv(ctx, env.ID)
+		got, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't delete the environment"))
 		if diff := cmp.Diff(database.Environment{}, got); diff != "" {
 			t.Fatalf("returned an environment on error (-want +got):\n%s", diff)
@@ -1616,6 +1616,127 @@ func TestDeleteEnvLogsChange(t *testing.T) {
 		}
 		if n := flagSettingCount(t, store); n != 1 {
 			t.Errorf("%d flag settings after a failed log, want 1", n)
+		}
+	})
+}
+
+// A deletion is audit logged once, with the environment's id and name as they
+// were, as made by the actor in the call, so the log says who deleted which
+// environment after it's gone.
+func TestDeleteEnvLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+
+	// Other environments are set up as testActor, so a request ID of its own
+	// picks out actor's entries.
+	t.Run("one entry for the deletion", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		mustCreateFlag(t, store, "dark-mode")
+		mustCreateFlag(t, store, "new-checkout")
+		mustCreateEnv(t, store, "staging")
+		env := mustCreateEnv(t, store, "production")
+		before := auditLogCount(t, store)
+		if _, err := store.DeleteEnv(ctx, env.ID, requestID, actor); err != nil {
+			t.Fatalf("DeleteEnv(): %v", err)
+		}
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		c := envCreation{env: env, actorID: actor.ID, requestID: requestID}
+		want := []auditEntry{c.envEntry(nil, "environment-deleted", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: other environments or the settings were logged", n, before+1)
+		}
+	})
+
+	// A renamed environment is logged under the name it had when deleted, not
+	// the one it was created with.
+	t.Run("logs the name at deletion", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env := mustCreateEnv(t, store, "staging")
+		if _, err := store.UpdateEnv(ctx, env.ID, testRequestID, testActor, "qa"); err != nil {
+			t.Fatalf("UpdateEnv(): %v", err)
+		}
+		if _, err := store.DeleteEnv(ctx, env.ID, requestID, actor); err != nil {
+			t.Fatalf("DeleteEnv(): %v", err)
+		}
+		var names []string
+		for _, e := range storedAuditEntries(t, store) {
+			if e.Action == "environment-deleted" {
+				names = append(names, e.EnvironmentName.String)
+			}
+		}
+		if want := []string{"qa"}; !slices.Equal(names, want) {
+			t.Errorf("deleted names logged = %q, want %q", names, want)
+		}
+	})
+
+	// Nothing was deleted, so nobody deleted anything.
+	t.Run("not found logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env := mustCreateEnv(t, store, "production")
+		if _, err := store.DeleteEnv(ctx, env.ID, testRequestID, testActor); err != nil {
+			t.Fatalf("DeleteEnv(): %v", err)
+		}
+		before := auditLogCount(t, store)
+		for _, id := range []uuid.UUID{env.ID, uuid.New(), uuid.Nil()} {
+			_, err := store.DeleteEnv(ctx, id, requestID, actor)
+			wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't delete the environment"))
+			if got := auditLogCount(t, store); got != before {
+				t.Fatalf("%d audit log entries after deleting %v, want %d", got, id, before)
+			}
+		}
+	})
+
+	t.Run("failed change log logs nothing", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		env := mustCreateEnv(t, store, "production")
+		before := auditLogCount(t, store)
+		rejectNewChangeLogs(t, store)
+		if _, err := store.DeleteEnv(ctx, env.ID, requestID, actor); err == nil {
+			t.Fatal("DeleteEnv() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	// A deletion nobody is on record as making doesn't happen: the
+	// environment keeps its settings and their rules, and SDKs are told
+	// nothing.
+	t.Run("failed audit log keeps the environment", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		setting := mustCreateRuleSetting(t, store)
+		mustCreateNamedRules(t, store, setting.ID, "a")
+		env := mustGetEnv(t, store, setting.EnvironmentID)
+		want := matrixState(t, store)
+		changeLogsBefore := changeLogCount(t, store)
+		rejectNewAuditLogs(t, store)
+		got, err := store.DeleteEnv(ctx, env.ID, requestID, actor)
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't delete the environment"))
+		if diff := cmp.Diff(database.Environment{}, got); diff != "" {
+			t.Fatalf("returned an environment on error (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
+			t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if got := matrixState(t, store); got != want {
+			t.Errorf("state = %s, want %s", got, want)
+		}
+		if n := changeLogCount(t, store); n != changeLogsBefore {
+			t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
 		}
 	})
 }
@@ -1644,7 +1765,7 @@ func TestDeleteEnvReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.DeleteEnv(test.ctx, env.ID)
+			got, err := store.DeleteEnv(test.ctx, env.ID, testRequestID, testActor)
 			wantConnectErr(t, err, test.want)
 			if got != (database.Environment{}) {
 				t.Fatalf("DeleteEnv() = %+v on error, want the zero Environment", got)
@@ -1661,7 +1782,7 @@ func TestDeleteEnvReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.DeleteEnv(context.Background(), env.ID)
+		got, err := store.DeleteEnv(context.Background(), env.ID, testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't delete the environment"))
 		if got != (database.Environment{}) {
 			t.Fatalf("DeleteEnv() = %+v on error, want the zero Environment", got)
@@ -1691,7 +1812,7 @@ func TestCountEnvs(t *testing.T) {
 	if n := count(); n != 2 {
 		t.Fatalf("CountEnvs() = %d after creating 2 environments, want 2", n)
 	}
-	if _, err := store.DeleteEnv(ctx, production.ID); err != nil {
+	if _, err := store.DeleteEnv(ctx, production.ID, testRequestID, testActor); err != nil {
 		t.Fatalf("DeleteEnv(): %v", err)
 	}
 	if n := count(); n != 1 {

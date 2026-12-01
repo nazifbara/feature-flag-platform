@@ -1220,3 +1220,73 @@ func TestUpdateWithoutActorOrRequestID(t *testing.T) {
 		})
 	}
 }
+
+// Delete logs who deleted the environment and in which call: the actor and
+// request ID the client named in its headers, with the environment's id and
+// name as they were.
+func TestDeleteLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	client := newClient(t, newStore(t, os.Getenv("TEST_DB_URL")))
+	testutil.ResetDB(t, db)
+	env := mustCreate(t, client, "production")
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	if _, err := client.Delete(asActor(context.Background(), actorID, requestID), &environmentv1.DeleteRequest{Id: env.Id}); err != nil {
+		t.Fatalf("Delete(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, EnvironmentID, EnvironmentName string
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, environment_id, environment_name
+		FROM audit_logs WHERE action = 'environment-deleted'`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.EnvironmentName); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	want := []entry{{"user", actorID.String(), requestID.String(), env.Id, "production"}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Delete needs the call's actor and request ID to log the deletion, so a
+// server missing either interceptor is misconfigured: the call fails as
+// internal and the environment stays, even for an id that isn't a UUID.
+func TestDeleteWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			env := mustCreate(t, newClient(t, st), "production")
+			client := newClientWith(t, st, i, validate.NewServerInterceptor())
+			_, err := client.Delete(asActor(context.Background(), uuid.New(), uuid.NewV7()), &environmentv1.DeleteRequest{Id: env.Id})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			if n := count(t, db, "environments"); n != 1 {
+				t.Errorf("%d environments after a failed delete, want 1", n)
+			}
+			// The handler finds the misconfiguration before reading the
+			// request, so even an id that isn't a UUID gets Internal once
+			// validation doesn't catch it first.
+			unvalidated := newClientWith(t, st, i)
+			_, err = unvalidated.Delete(asActor(context.Background(), uuid.New(), uuid.NewV7()), &environmentv1.DeleteRequest{Id: "not-a-uuid"})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+		})
+	}
+}
