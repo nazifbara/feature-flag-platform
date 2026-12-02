@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -1461,7 +1462,7 @@ func ruleWrites(store *Store) map[string]ruleWrite {
 		},
 		"UpdateRule": {
 			write: func(rule database.Rule) (database.Rule, error) {
-				return store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "changed", Serve: 0.75, Clauses: json.RawMessage(otherClauses)}))
+				return store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "changed", Serve: 0.75, Clauses: json.RawMessage(otherClauses)}))
 			},
 			message: "can't update the rule",
 		},
@@ -2006,7 +2007,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 			{ID: rule.ID, Name: "b", Serve: 0.75, Clauses: json.RawMessage(otherClauses)},
 		}
 		for i, arg := range changes {
-			if _, err := store.UpdateRule(ctx, fullRuleUpdate(arg)); err != nil {
+			if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(arg)); err != nil {
 				t.Fatalf("UpdateRule(): %v", err)
 			}
 			if got, want := mustGetEnv(t, store, env.ID).Version, env.Version+int64(i)+1; got != want {
@@ -2023,7 +2024,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 		rule := mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "a", Serve: 0.1, Clauses: json.RawMessage(validClauses)})
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		for _, n := range []string{rule.Name, "  " + rule.Name + "  "} {
-			if _, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: n, Serve: rule.Serve, Clauses: rule.Clauses})); err != nil {
+			if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: n, Serve: rule.Serve, Clauses: rule.Clauses})); err != nil {
 				t.Fatalf("UpdateRule(): %v", err)
 			}
 			if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
@@ -2058,7 +2059,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 				setting := mustCreateRuleSetting(t, store)
 				rule := mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "a", Serve: 0.5, Clauses: json.RawMessage(test.stored)})
 				env := mustGetEnv(t, store, setting.EnvironmentID)
-				got, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: rule.Serve, Clauses: json.RawMessage(test.sent)}))
+				got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: rule.Serve, Clauses: json.RawMessage(test.sent)}))
 				if err != nil {
 					t.Fatalf("UpdateRule(): %v", err)
 				}
@@ -2088,7 +2089,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 				setting := mustCreateRuleSetting(t, store)
 				rule := mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "a", Serve: 0.5, Clauses: json.RawMessage(stored)})
 				env := mustGetEnv(t, store, setting.EnvironmentID)
-				got, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: rule.Serve, Clauses: json.RawMessage(clauses)}))
+				got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: rule.Serve, Clauses: json.RawMessage(clauses)}))
 				if err != nil {
 					t.Fatalf("UpdateRule(): %v", err)
 				}
@@ -2118,7 +2119,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 				setting := mustCreateRuleSetting(t, store)
 				rule := mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "a", Serve: 0.5, Clauses: json.RawMessage(test.stored)})
 				env := mustGetEnv(t, store, setting.EnvironmentID)
-				if _, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: rule.Serve, Clauses: json.RawMessage(test.sent)})); err != nil {
+				if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: rule.Serve, Clauses: json.RawMessage(test.sent)})); err != nil {
 					t.Fatalf("UpdateRule(): %v", err)
 				}
 				wantSameJSON(t, storedRule(t, store, rule.ID).Clauses, test.sent)
@@ -2137,7 +2138,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 		if _, err := store.db.Exec(`UPDATE rules SET clauses = '[{"attribute":"country","operator":"nope","kind":"string","values":["BJ"]}]' WHERE id = $1`, rule.ID); err != nil {
 			t.Fatalf("corrupting the clauses: %v", err)
 		}
-		got, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: rule.Serve, Clauses: json.RawMessage(validClauses)}))
+		got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: rule.Serve, Clauses: json.RawMessage(validClauses)}))
 		if err != nil {
 			t.Fatalf("UpdateRule(): %v", err)
 		}
@@ -2159,7 +2160,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 		}
 		for name, arg := range tests {
 			t.Run(name, func(t *testing.T) {
-				if _, err := store.UpdateRule(ctx, fullRuleUpdate(arg)); err == nil {
+				if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(arg)); err == nil {
 					t.Fatal("UpdateRule() = nil error, want it rejected")
 				}
 				if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
@@ -2179,7 +2180,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 		errs := make(chan error, racers)
 		for i := range racers {
 			go func() {
-				_, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Serve: float32(i+1) / racers, Clauses: rule.Clauses}))
+				_, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Serve: float32(i+1) / racers, Clauses: rule.Clauses}))
 				errs <- err
 			}()
 		}
@@ -2203,7 +2204,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 		errs := make(chan error, racers)
 		for range racers {
 			go func() {
-				_, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: 0.75, Clauses: rule.Clauses}))
+				_, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: rule.Name, Serve: 0.75, Clauses: rule.Clauses}))
 				errs <- err
 			}()
 		}
@@ -2223,7 +2224,7 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "a", Serve: 0.25, Clauses: json.RawMessage(validClauses)})
 		env := mustGetEnv(t, store, setting.EnvironmentID)
-		got, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "b", Serve: rule.Serve, Clauses: rule.Clauses}))
+		got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "b", Serve: rule.Serve, Clauses: rule.Clauses}))
 		if err != nil {
 			t.Fatalf("UpdateRule(): %v", err)
 		}
@@ -2237,6 +2238,210 @@ func TestUpdateRuleBumpCounts(t *testing.T) {
 			t.Fatalf("environment changed (-want +got):\n%s", diff)
 		}
 	})
+}
+
+// An update is audit logged once, in its rule's environment and about its
+// flag, with the new name, serve and clauses next to the ones they replaced,
+// as made by the actor in the call. A new name alone is logged too: SDKs never
+// see it, but someone still changed it.
+func TestUpdateRuleLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+	str := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
+	serve := func(f float64) sql.NullFloat64 { return sql.NullFloat64{Float64: f, Valid: true} }
+	// entriesFor gives the entries logged in actor's call.
+	entriesFor := func(t *testing.T) []auditEntry {
+		t.Helper()
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		return got
+	}
+	// setUp gives a rule named "benin" serving 0.25 to validClauses, second in
+	// its setting, next to other flags, environments and rules, all made as
+	// testActor.
+	setUp := func(t *testing.T) database.Rule {
+		t.Helper()
+		setting := mustCreateRuleSetting(t, store)
+		mustCreateFlag(t, store, "dark-mode")
+		mustCreateEnv(t, store, "staging")
+		mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Name: "first", Serve: 1, Clauses: json.RawMessage(validClauses)})
+		return mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Position: 1, Name: "benin", Serve: 0.25, Clauses: json.RawMessage(validClauses)})
+	}
+	update := func(t *testing.T, arg RuleUpdate) database.Rule {
+		t.Helper()
+		r, err := store.UpdateRule(ctx, requestID, actor, arg)
+		if err != nil {
+			t.Fatalf("UpdateRule(%+v): %v", arg, err)
+		}
+		return r
+	}
+	clauses := func(s string) *json.RawMessage { r := json.RawMessage(s); return &r }
+
+	t.Run("one entry for the rule", func(t *testing.T) {
+		old := setUp(t)
+		before := auditLogCount(t, store)
+		rule := update(t, RuleUpdate{ID: old.ID, Name: new("togo"), Serve: new(float32(0.5)), Clauses: clauses(otherClauses)})
+		got := entriesFor(t)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		wantSameJSON(t, got[0].RuleOldClauses, validClauses)
+		wantSameJSON(t, got[0].RuleNewClauses, otherClauses)
+		setting := storedFlagSetting(t, store, rule.FlagSettingID)
+		want := []auditEntry{{
+			ActorType: "user", ActorID: actor.ID, RequestID: requestID,
+			EnvironmentID: &setting.EnvironmentID, EnvironmentName: str("production"),
+			FlagID: &setting.FlagID, FlagKey: str("new-checkout"),
+			RuleID:      &rule.ID,
+			RuleOldName: str("benin"), RuleNewName: str("togo"),
+			RuleOldServe: serve(0.25), RuleNewServe: serve(0.5),
+			RuleOldClauses: old.Clauses, RuleNewClauses: rule.Clauses,
+			Action: "rule-updated", CreatedAt: got[0].CreatedAt,
+		}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: something else was logged", n, before+1)
+		}
+	})
+
+	// Each value left unset keeps what the rule had, and is logged with it on
+	// both sides. A new name alone bumps no version and logs no change, but
+	// is still audit logged, normalized as stored.
+	for name, tc := range map[string]struct {
+		arg         func(id uuid.UUID) RuleUpdate
+		wantName    string
+		wantServe   float64
+		wantClauses string
+	}{
+		"name only":    {func(id uuid.UUID) RuleUpdate { return RuleUpdate{ID: id, Name: new("  togo  ")} }, "togo", 0.25, validClauses},
+		"serve only":   {func(id uuid.UUID) RuleUpdate { return RuleUpdate{ID: id, Serve: new(float32(0.5))} }, "benin", 0.5, validClauses},
+		"clauses only": {func(id uuid.UUID) RuleUpdate { return RuleUpdate{ID: id, Clauses: clauses(otherClauses)} }, "benin", 0.25, otherClauses},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := setUp(t)
+			update(t, tc.arg(old.ID))
+			got := entriesFor(t)
+			if len(got) != 1 {
+				t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+			}
+			if got[0].RuleOldName != str("benin") || got[0].RuleNewName != str(tc.wantName) {
+				t.Errorf("name logged %v -> %v, want benin -> %s", got[0].RuleOldName, got[0].RuleNewName, tc.wantName)
+			}
+			if got[0].RuleOldServe != serve(0.25) || got[0].RuleNewServe != serve(tc.wantServe) {
+				t.Errorf("serve logged %v -> %v, want 0.25 -> %v", got[0].RuleOldServe, got[0].RuleNewServe, tc.wantServe)
+			}
+			wantSameJSON(t, got[0].RuleOldClauses, validClauses)
+			wantSameJSON(t, got[0].RuleNewClauses, tc.wantClauses)
+		})
+	}
+
+	// The old values come from the rule before the update, so updating twice
+	// logs each step, not the first values twice.
+	t.Run("each update logs the values it replaced", func(t *testing.T) {
+		old := setUp(t)
+		for _, f := range []float32{0.5, 0.75} {
+			update(t, RuleUpdate{ID: old.ID, Serve: new(f)})
+		}
+		var got [][2]float64
+		for _, e := range entriesFor(t) {
+			got = append(got, [2]float64{e.RuleOldServe.Float64, e.RuleNewServe.Float64})
+		}
+		sort.Slice(got, func(i, j int) bool { return got[i][0] < got[j][0] })
+		if want := [][2]float64{{0.25, 0.5}, {0.5, 0.75}}; !slices.Equal(got, want) {
+			t.Errorf("logged serves (old, new) = %v, want %v", got, want)
+		}
+	})
+
+	// Nothing changed, so nobody changed anything. Clauses are compared as
+	// parsed, so the same clauses spelled differently are no change either.
+	t.Run("no change logs nothing", func(t *testing.T) {
+		old := setUp(t)
+		before := auditLogCount(t, store)
+		respaced := `[ {"values": ["BJ"], "kind": "string", "operator": "eq", "attribute": "country"} ]`
+		for name, arg := range map[string]RuleUpdate{
+			"no values":         {ID: old.ID},
+			"same values":       {ID: old.ID, Name: new("benin"), Serve: new(float32(0.25)), Clauses: clauses(validClauses)},
+			"respaced clauses":  {ID: old.ID, Clauses: clauses(respaced)},
+			"name to normalize": {ID: old.ID, Name: new(" benin ")},
+		} {
+			update(t, arg)
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries after an update with %s, want %d", n, name, before)
+			}
+		}
+	})
+
+	t.Run("rejected update logs nothing", func(t *testing.T) {
+		old := setUp(t)
+		archived := mustCreateFlag(t, store, "archived")
+		archivedRule := mustCreateRule(t, store, database.CreateRuleParams{
+			FlagSettingID: mustSettingID(t, store, archived.ID, storedFlagSetting(t, store, old.FlagSettingID).EnvironmentID),
+			Name:          "a", Clauses: json.RawMessage(validClauses),
+		})
+		mustArchiveFlag(t, store, archived.ID)
+		before := auditLogCount(t, store)
+		for name, arg := range map[string]RuleUpdate{
+			"invalid serve":   {ID: old.ID, Serve: new(float32(2))},
+			"invalid clauses": {ID: old.ID, Clauses: clauses(`[]`)},
+			"unknown rule":    {ID: uuid.New(), Name: new("togo")},
+			"archived flag":   {ID: archivedRule.ID, Name: new("togo")},
+		} {
+			if _, err := store.UpdateRule(ctx, requestID, actor, arg); err == nil {
+				t.Fatalf("UpdateRule() with %s = nil error, want it rejected", name)
+			}
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries after an update with %s, want %d", n, name, before)
+			}
+		}
+	})
+
+	t.Run("failed change log logs nothing", func(t *testing.T) {
+		old := setUp(t)
+		before := auditLogCount(t, store)
+		rejectNewChangeLogs(t, store)
+		if _, err := store.UpdateRule(ctx, requestID, actor, RuleUpdate{ID: old.ID, Serve: new(float32(0.5))}); err == nil {
+			t.Fatal("UpdateRule() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	// An update nobody is on record as making doesn't happen, a new name
+	// alone included, though it writes nothing else.
+	for name, arg := range map[string]func(id uuid.UUID) RuleUpdate{
+		"serve": func(id uuid.UUID) RuleUpdate { return RuleUpdate{ID: id, Serve: new(float32(0.5))} },
+		"name":  func(id uuid.UUID) RuleUpdate { return RuleUpdate{ID: id, Name: new("togo")} },
+	} {
+		t.Run("failed audit log keeps the rule on a new "+name, func(t *testing.T) {
+			old := setUp(t)
+			setting := storedFlagSetting(t, store, old.FlagSettingID)
+			envBefore := mustGetEnv(t, store, setting.EnvironmentID)
+			changeLogsBefore := changeLogCount(t, store)
+			rejectNewAuditLogs(t, store)
+			got, err := store.UpdateRule(ctx, requestID, actor, arg(old.ID))
+			wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the rule"))
+			wantZeroRule(t, got)
+			if diff := cmp.Diff(old, storedRule(t, store, old.ID)); diff != "" {
+				t.Errorf("rule changed after a failed audit log (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(envBefore, mustGetEnv(t, store, setting.EnvironmentID)); diff != "" {
+				t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+			}
+			if n := changeLogCount(t, store); n != changeLogsBefore {
+				t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
+			}
+		})
+	}
 }
 
 // An updated rule is logged in its setting's environment, so SDKs can pick it
@@ -2255,7 +2460,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 		mustCreateEnv(t, store, "staging")
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c")
 		before := changeLogCount(t, store)
-		if _, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rules[1].ID, Name: "b", Serve: 0.75, Clauses: json.RawMessage(otherClauses)})); err != nil {
+		if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rules[1].ID, Name: "b", Serve: 0.75, Clauses: json.RawMessage(otherClauses)})); err != nil {
 			t.Fatalf("UpdateRule(): %v", err)
 		}
 		logs := storedChangeLogsFor(t, store, "rule-updated")
@@ -2286,7 +2491,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 	t.Run("entry matches the stored rule", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := mustCreateNamedRules(t, store, setting.ID, "a")[0]
-		if _, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "a", Serve: 0.1, Clauses: json.RawMessage(otherClauses)})); err != nil {
+		if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "a", Serve: 0.1, Clauses: json.RawMessage(otherClauses)})); err != nil {
 			t.Fatalf("UpdateRule(): %v", err)
 		}
 		logs := storedChangeLogsFor(t, store, "rule-updated")
@@ -2311,7 +2516,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 		if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 0}); err != nil {
 			t.Fatalf("ChangeRulePosition(): %v", err)
 		}
-		if _, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rules[1].ID, Name: "b", Serve: 0.75, Clauses: rules[1].Clauses})); err != nil {
+		if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rules[1].ID, Name: "b", Serve: 0.75, Clauses: rules[1].Clauses})); err != nil {
 			t.Fatalf("UpdateRule(): %v", err)
 		}
 		logs := storedChangeLogsFor(t, store, "rule-updated")
@@ -2337,7 +2542,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 			clauses string
 		}{{0.5, validClauses}, {0.5, otherClauses}, {0.75, validClauses}}
 		for _, c := range changes {
-			if _, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "a", Serve: c.serve, Clauses: json.RawMessage(c.clauses)})); err != nil {
+			if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "a", Serve: c.serve, Clauses: json.RawMessage(c.clauses)})); err != nil {
 				t.Fatalf("UpdateRule(): %v", err)
 			}
 		}
@@ -2368,7 +2573,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 			{ID: rule.ID, Name: "  " + rule.Name + "  ", Serve: rule.Serve, Clauses: rule.Clauses},
 			{ID: rule.ID, Name: rule.Name, Serve: rule.Serve, Clauses: json.RawMessage(`[{"values":["BJ"],"kind":"string","operator":"eq","attribute":"country"}]`)},
 		} {
-			if _, err := store.UpdateRule(ctx, fullRuleUpdate(arg)); err != nil {
+			if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(arg)); err != nil {
 				t.Fatalf("UpdateRule(): %v", err)
 			}
 			if got := changeLogCount(t, store); got != before {
@@ -2382,7 +2587,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := mustCreateNamedRules(t, store, setting.ID, "a")[0]
 		before := changeLogCount(t, store)
-		if _, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "b", Serve: rule.Serve, Clauses: rule.Clauses})); err != nil {
+		if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "b", Serve: rule.Serve, Clauses: rule.Clauses})); err != nil {
 			t.Fatalf("UpdateRule(): %v", err)
 		}
 		if got := changeLogCount(t, store); got != before {
@@ -2401,7 +2606,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 		errs := make(chan error, racers)
 		for i := range racers {
 			go func() {
-				_, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "a", Serve: float32(i+1) / (racers + 1), Clauses: rule.Clauses}))
+				_, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "a", Serve: float32(i+1) / (racers + 1), Clauses: rule.Clauses}))
 				errs <- err
 			}()
 		}
@@ -2443,7 +2648,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 		}
 		for name, arg := range tests {
 			t.Run(name, func(t *testing.T) {
-				if _, err := store.UpdateRule(ctx, fullRuleUpdate(arg)); err == nil {
+				if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(arg)); err == nil {
 					t.Fatal("UpdateRule() = nil error, want it rejected")
 				}
 				if got := changeLogCount(t, store); got != before {
@@ -2457,7 +2662,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := mustCreateNamedRules(t, store, setting.ID, "a")[0]
 		rejectEnvBumps(t, store)
-		if _, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "a", Serve: 0.75, Clauses: rule.Clauses})); err == nil {
+		if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "a", Serve: 0.75, Clauses: rule.Clauses})); err == nil {
 			t.Fatal("UpdateRule() = nil error, want it to fail")
 		}
 		if n := len(storedChangeLogsFor(t, store, "rule-updated")); n != 0 {
@@ -2472,7 +2677,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 		rule := mustCreateNamedRules(t, store, setting.ID, "a")[0]
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		rejectNewChangeLogs(t, store)
-		got, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "b", Serve: 0.75, Clauses: json.RawMessage(otherClauses)}))
+		got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "b", Serve: 0.75, Clauses: json.RawMessage(otherClauses)}))
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the rule"))
 		wantZeroRule(t, got)
 		if diff := cmp.Diff(rule, storedRule(t, store, rule.ID)); diff != "" {
@@ -3818,7 +4023,7 @@ func TestUpdateRule(t *testing.T) {
 	}
 	update := func(t *testing.T, arg database.UpdateRuleParams) database.Rule {
 		t.Helper()
-		got, err := store.UpdateRule(ctx, fullRuleUpdate(arg))
+		got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(arg))
 		if err != nil {
 			t.Fatalf("UpdateRule(%+v): %v", arg, err)
 		}
@@ -4014,7 +4219,7 @@ func TestUpdateRule(t *testing.T) {
 		}
 		for name, id := range tests {
 			t.Run(name, func(t *testing.T) {
-				got, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: id, Name: "Everyone", Clauses: json.RawMessage(validClauses)}))
+				got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: id, Name: "Everyone", Clauses: json.RawMessage(validClauses)}))
 				wantConnectErr(t, err, notFound)
 				wantZeroRule(t, got)
 				if diff := cmp.Diff(kept, storedRule(t, store, kept.ID)); diff != "" {
@@ -4028,7 +4233,7 @@ func TestUpdateRule(t *testing.T) {
 			if _, err := store.DeleteRule(ctx, rule.ID); err != nil {
 				t.Fatalf("DeleteRule(): %v", err)
 			}
-			got, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "Everyone", Clauses: json.RawMessage(validClauses)}))
+			got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "Everyone", Clauses: json.RawMessage(validClauses)}))
 			wantConnectErr(t, err, notFound)
 			wantZeroRule(t, got)
 		})
@@ -4119,7 +4324,7 @@ func TestUpdateRuleRejectsInvalid(t *testing.T) {
 			arg.ID = rule.ID
 			test.change(&arg)
 
-			got, err := store.UpdateRule(ctx, fullRuleUpdate(arg))
+			got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(arg))
 			wantConnectErr(t, err, test.want)
 			wantZeroRule(t, got)
 			if diff := cmp.Diff(rule, storedRule(t, store, rule.ID)); diff != "" {
@@ -4145,7 +4350,7 @@ func TestUpdateRuleRejectsInvalid(t *testing.T) {
 				arg := valid()
 				arg.ID = uuid.New()
 				test.change(&arg)
-				_, err := store.UpdateRule(ctx, fullRuleUpdate(arg))
+				_, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(arg))
 				wantConnectErr(t, err, test.want)
 			})
 		}
@@ -4179,7 +4384,7 @@ func TestUpdateRuleReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.UpdateRule(test.ctx, fullRuleUpdate(arg))
+			got, err := store.UpdateRule(test.ctx, testRequestID, testActor, fullRuleUpdate(arg))
 			wantConnectErr(t, err, test.want)
 			wantZeroRule(t, got)
 			if diff := cmp.Diff(rule, storedRule(t, store, rule.ID)); diff != "" {
@@ -4193,7 +4398,7 @@ func TestUpdateRuleReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.UpdateRule(context.Background(), fullRuleUpdate(arg))
+		got, err := store.UpdateRule(context.Background(), testRequestID, testActor, fullRuleUpdate(arg))
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, message))
 		wantZeroRule(t, got)
 	})
@@ -4296,7 +4501,7 @@ func TestCountRulesBySetting(t *testing.T) {
 	t.Run("stays the same when a rule is updated", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := create(t, setting.ID, 0)
-		if _, err := store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "Everyone", Clauses: json.RawMessage(validClauses)})); err != nil {
+		if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "Everyone", Clauses: json.RawMessage(validClauses)})); err != nil {
 			t.Fatalf("UpdateRule(): %v", err)
 		}
 		wantCount(t, setting.ID, 1)
@@ -4772,7 +4977,7 @@ func TestRulesOfArchivedFlag(t *testing.T) {
 		},
 		"UpdateRule": {
 			call: func(_ database.FlagSetting, r database.Rule) (database.Rule, error) {
-				return store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: r.ID, Name: "renamed", Serve: 0.5, Clauses: json.RawMessage(otherClauses)}))
+				return store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: r.ID, Name: "renamed", Serve: 0.5, Clauses: json.RawMessage(otherClauses)}))
 			},
 			message: "can't update rules of archived flag",
 		},
@@ -4792,13 +4997,13 @@ func TestRulesOfArchivedFlag(t *testing.T) {
 		},
 		"UpdateRule with the values it has": {
 			call: func(_ database.FlagSetting, r database.Rule) (database.Rule, error) {
-				return store.UpdateRule(ctx, fullRuleUpdate(database.UpdateRuleParams{ID: r.ID, Name: r.Name, Serve: r.Serve, Clauses: r.Clauses}))
+				return store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: r.ID, Name: r.Name, Serve: r.Serve, Clauses: r.Clauses}))
 			},
 			message: "can't update rules of archived flag",
 		},
 		"UpdateRule setting nothing": {
 			call: func(_ database.FlagSetting, r database.Rule) (database.Rule, error) {
-				return store.UpdateRule(ctx, RuleUpdate{ID: r.ID})
+				return store.UpdateRule(ctx, testRequestID, testActor, RuleUpdate{ID: r.ID})
 			},
 			message: "can't update rules of archived flag",
 		},
@@ -4889,7 +5094,7 @@ func TestUpdateRuleSetsOnlyGivenValues(t *testing.T) {
 			arg := test.update
 			arg.ID = rule.ID
 
-			got, err := store.UpdateRule(ctx, arg)
+			got, err := store.UpdateRule(ctx, testRequestID, testActor, arg)
 			if err != nil {
 				t.Fatalf("UpdateRule(): %v", err)
 			}
@@ -4945,7 +5150,7 @@ func TestUpdateRuleSetsOnlyGivenValues(t *testing.T) {
 				logsBefore := changeLogCount(t, store)
 				arg := update(rule)
 				arg.ID = rule.ID
-				got, err := store.UpdateRule(ctx, arg)
+				got, err := store.UpdateRule(ctx, testRequestID, testActor, arg)
 				if err != nil {
 					t.Fatalf("UpdateRule(): %v", err)
 				}
@@ -4982,7 +5187,7 @@ func TestUpdateRuleSetsOnlyGivenValues(t *testing.T) {
 				envBefore := mustGetEnv(t, store, setting.EnvironmentID)
 				arg := test.update
 				arg.ID = rule.ID
-				got, err := store.UpdateRule(ctx, arg)
+				got, err := store.UpdateRule(ctx, testRequestID, testActor, arg)
 				wantConnectErr(t, err, connect.NewError(connect.CodeInvalidArgument, test.want))
 				wantZeroRule(t, got)
 				if diff := cmp.Diff(rule, storedRule(t, store, rule.ID)); diff != "" {
@@ -4997,7 +5202,7 @@ func TestUpdateRuleSetsOnlyGivenValues(t *testing.T) {
 
 	// An update that sets nothing still has to name a rule.
 	t.Run("nothing set for an id no rule has is not found", func(t *testing.T) {
-		got, err := store.UpdateRule(ctx, RuleUpdate{ID: uuid.New()})
+		got, err := store.UpdateRule(ctx, testRequestID, testActor, RuleUpdate{ID: uuid.New()})
 		wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't update the rule"))
 		wantZeroRule(t, got)
 	})
@@ -5014,7 +5219,7 @@ func TestUpdateRuleSetsOnlyGivenValues(t *testing.T) {
 				mustArchiveFlag(t, store, setting.FlagID)
 				arg := update
 				arg.ID = rule.ID
-				got, err := store.UpdateRule(ctx, arg)
+				got, err := store.UpdateRule(ctx, testRequestID, testActor, arg)
 				wantConnectErr(t, err, connect.NewError(connect.CodeFailedPrecondition, "can't update rules of archived flag"))
 				wantZeroRule(t, got)
 				if diff := cmp.Diff(rule, storedRule(t, store, rule.ID)); diff != "" {
@@ -5034,7 +5239,7 @@ func TestUpdateRuleSetsOnlyGivenValues(t *testing.T) {
 			errs := make([]error, 2)
 			for i, arg := range []RuleUpdate{{ID: rule.ID, Name: &newName}, {ID: rule.ID, Serve: &newServe}} {
 				wg.Go(func() {
-					_, errs[i] = store.UpdateRule(ctx, arg)
+					_, errs[i] = store.UpdateRule(ctx, testRequestID, testActor, arg)
 				})
 			}
 			wg.Wait()

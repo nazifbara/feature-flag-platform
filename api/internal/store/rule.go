@@ -280,11 +280,13 @@ type RuleUpdate struct {
 // update's values aren't overwritten with stale ones. The rule's position
 // doesn't change. When the serve or clauses change, it bumps the version of the
 // rule's environment and logs the update there. A new name alone is saved
-// without either, since SDKs never see it, and values the rule already has, or
-// none at all, change nothing. Clauses are compared as parsed, so JSON spacing
+// without either, since SDKs never see it. Any change, a new name alone
+// included, is audit logged with the values it replaced, as made by actor in
+// the call requestID identifies. Values the rule already has, or none at all,
+// change and log nothing. Clauses are compared as parsed, so JSON spacing
 // and key order don't count, but the order of clauses and of their values does.
 // A rule of an archived flag gives FailedPrecondition, whatever args sets.
-func (s *Store) UpdateRule(ctx context.Context, args RuleUpdate) (database.Rule, error) {
+func (s *Store) UpdateRule(ctx context.Context, requestID uuid.UUID, actor *Actor, args RuleUpdate) (database.Rule, error) {
 	if args.Name != nil {
 		name, err := normalizeRuleName("update", *args.Name)
 		if err != nil {
@@ -357,6 +359,17 @@ func (s *Store) UpdateRule(ctx context.Context, args RuleUpdate) (database.Rule,
 			return err
 		}
 		rule = r
+		if err := q.AuditLogRuleUpdated(ctx, database.AuditLogRuleUpdatedParams{
+			ActorType:  actor.Type,
+			ActorID:    actor.ID,
+			RequestID:  requestID,
+			OldName:    currentRule.Name,
+			OldServe:   currentRule.Serve,
+			OldClauses: currentRule.Clauses,
+			RuleID:     currentRule.ID,
+		}); err != nil {
+			return err
+		}
 		if currentRule.Name != update.Name &&
 			sameClauses &&
 			currentRule.Serve == update.Serve {

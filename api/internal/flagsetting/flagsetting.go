@@ -302,11 +302,22 @@ func (s *Service) CreateRule(ctx context.Context, req *flagsettingv1.CreateRuleR
 
 // UpdateRule gives the rule with the requested id the values its update mask
 // names, checked by the store, keeping the others whatever the request holds
-// for them, and returns the rule as stored. The proto's rules reject an id that
-// isn't a UUID; parsing it again here only guards against a caller without
-// them. Store errors reach the client as they are, and a stored rule that can't
-// be read back gives Internal.
+// for them, and returns the rule as stored. The store logs the update in the
+// audit log, as made by the call's actor in the call; without the actor or
+// request ID it fails as internal. The proto's rules reject an id that isn't a
+// UUID; parsing it again here only guards against a caller without them. Store
+// errors reach the client as they are, and a stored rule that can't be read
+// back gives Internal.
 func (s *Service) UpdateRule(ctx context.Context, req *flagsettingv1.UpdateRuleRequest) (*flagsettingv1.UpdateRuleResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	ruleID, err := utils.ParseID(req.Id, "rule")
 	if err != nil {
 		return nil, err
@@ -335,7 +346,7 @@ func (s *Service) UpdateRule(ctx context.Context, req *flagsettingv1.UpdateRuleR
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Sprintf("invalid update mask path %q", path))
 		}
 	}
-	rule, err := s.store.UpdateRule(ctx, update)
+	rule, err := s.store.UpdateRule(ctx, requestID, actor, update)
 	if err != nil {
 		return nil, err
 	}
