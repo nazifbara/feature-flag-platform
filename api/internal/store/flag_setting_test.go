@@ -1668,7 +1668,7 @@ func TestWritesCanceledWhileWaitingForMatrixLock(t *testing.T) {
 			return err
 		}, "can't update the rule"},
 		"ChangeRulePosition": {func(ctx context.Context, f fixture) error {
-			_, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: f.rules[0].ID, Position: 1})
+			_, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: f.rules[0].ID, Position: 1})
 			return err
 		}, "can't update the rule"},
 	}

@@ -400,10 +400,12 @@ func (s *Store) CountRulesBySetting(ctx context.Context, flagSettingID uuid.UUID
 // the setting's rule count minus one and returns it as updated. Rules between its
 // old and new positions get a position one higher or lower, which keeps the
 // positions contiguous. It bumps the version of the rule's environment and logs
-// the move there, unless the rule is already at that position, which changes
-// nothing. A rule of an archived flag gives FailedPrecondition, even at
+// the move there, and in the audit log as made by actor in the call requestID
+// identifies, unless the rule is already at that position, which changes and
+// logs nothing. Only the moved rule is audit logged; the others' shift follows
+// from its move. A rule of an archived flag gives FailedPrecondition, even at
 // its current position.
-func (s *Store) ChangeRulePosition(ctx context.Context, args database.ChangeRulePositionParams) (database.Rule, error) {
+func (s *Store) ChangeRulePosition(ctx context.Context, requestID uuid.UUID, actor *Actor, args database.ChangeRulePositionParams) (database.Rule, error) {
 	if err := checkPosition("update", args.Position); err != nil {
 		return database.Rule{}, err
 	}
@@ -457,6 +459,15 @@ func (s *Store) ChangeRulePosition(ctx context.Context, args database.ChangeRule
 			return err
 		}
 		if err := q.IncrementEnvVersion(ctx, setting.EnvironmentID); err != nil {
+			return err
+		}
+		if err := q.AuditLogRulePositionChanged(ctx, database.AuditLogRulePositionChangedParams{
+			ActorType:   actor.Type,
+			ActorID:     actor.ID,
+			RequestID:   requestID,
+			OldPosition: rule.Position,
+			RuleID:      rule.ID,
+		}); err != nil {
 			return err
 		}
 		return q.ChangeLogRulePositionChanged(ctx, database.ChangeLogRulePositionChangedParams{
