@@ -1049,3 +1049,56 @@ func TestAuditLogRulePositionChanged(t *testing.T) {
 		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
 	}
 }
+
+// A deletion is logged once, in its rule's environment and about its flag,
+// with the rule's id and old values passed in, since the rule is gone, as made
+// by the actor in the call. No new values are logged, and other rules have
+// nothing logged.
+func TestAuditLogRuleDeleted(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	testutil.ResetDB(t, store.db)
+	c := setUpFlagCreation(t, store)
+	// The rules are written with the bare queries, which log nothing, so the
+	// audit log only holds what AuditLogRuleDeleted writes.
+	insert := func(env database.Environment, position int32, name string) database.Rule {
+		t.Helper()
+		r, err := store.Queries.CreateRule(ctx, database.CreateRuleParams{
+			FlagSettingID: mustSettingID(t, store, c.flag.ID, env.ID),
+			Position:      position, Name: name, Serve: 0.25, Clauses: json.RawMessage(otherClauses),
+		})
+		if err != nil {
+			t.Fatalf("inserting rule %q: %v", name, err)
+		}
+		return r
+	}
+	insert(c.staging, 0, "first")
+	rule := insert(c.staging, 1, "benin")
+	insert(c.production, 0, "elsewhere")
+	if _, err := store.Queries.DeleteRule(ctx, rule.ID); err != nil {
+		t.Fatalf("deleting the rule: %v", err)
+	}
+
+	err := store.Queries.AuditLogRuleDeleted(ctx, database.AuditLogRuleDeletedParams{
+		ActorType: "user", ActorID: c.actorID, RequestID: c.requestID,
+		RuleID: rule.ID, OldName: rule.Name, OldServe: rule.Serve, OldClauses: rule.Clauses, OldPosition: rule.Position,
+		FlagSettingID: rule.FlagSettingID,
+	})
+	if err != nil {
+		t.Fatalf("AuditLogRuleDeleted(): %v", err)
+	}
+	got := storedAuditEntries(t, store)
+	if len(got) != 1 {
+		t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+	}
+	wantSameJSON(t, got[0].RuleOldClauses, otherClauses)
+	want := c.entry(&c.staging, "rule-deleted", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)
+	want.RuleID = &rule.ID
+	want.RuleOldName = sql.NullString{String: "benin", Valid: true}
+	want.RuleOldServe = sql.NullFloat64{Float64: 0.25, Valid: true}
+	want.RuleOldClauses = rule.Clauses
+	want.RuleOldPosition = sql.NullInt32{Int32: 1, Valid: true}
+	if diff := cmp.Diff([]auditEntry{want}, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}

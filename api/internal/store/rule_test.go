@@ -555,7 +555,7 @@ func TestCreateRuleRejectsInvalid(t *testing.T) {
 			setting := mustCreateRuleSetting(t, store)
 			create(t, setting.ID, 0)
 			last := create(t, setting.ID, 1)
-			if _, err := store.DeleteRule(ctx, last.ID); err != nil {
+			if _, err := store.DeleteRule(ctx, last.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("DeleteRule(): %v", err)
 			}
 			wantRejected(t, setting.ID, 2, pastEnd(1))
@@ -1395,7 +1395,7 @@ func TestCreateRuleWhileOthersChangeRules(t *testing.T) {
 	}{
 		"DeleteRule": {
 			write: func(rules []database.Rule) error {
-				_, err := store.DeleteRule(ctx, rules[0].ID)
+				_, err := store.DeleteRule(ctx, rules[0].ID, testRequestID, testActor)
 				return err
 			},
 			want: 3,
@@ -1456,7 +1456,7 @@ func ruleWrites(store *Store) map[string]ruleWrite {
 	return map[string]ruleWrite{
 		"DeleteRule": {
 			write: func(rule database.Rule) (database.Rule, error) {
-				return store.DeleteRule(ctx, rule.ID)
+				return store.DeleteRule(ctx, rule.ID, testRequestID, testActor)
 			},
 			message: "can't delete the rule",
 		},
@@ -1508,7 +1508,7 @@ func TestRuleWritesFailedShift(t *testing.T) {
 		}, "can't create the rule"},
 		// b moves from 1 to 0 to fill the gap.
 		"DeleteRule": {"position <> 0", func(rules []database.Rule) (database.Rule, error) {
-			return store.DeleteRule(ctx, rules[0].ID)
+			return store.DeleteRule(ctx, rules[0].ID, testRequestID, testActor)
 		}, "can't delete the rule"},
 		// b moves from 1 to 0 to make room for a.
 		"ChangeRulePosition": {"position <> 0", func(rules []database.Rule) (database.Rule, error) {
@@ -1732,7 +1732,7 @@ func TestDeleteRuleBumpCounts(t *testing.T) {
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c")
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		for _, r := range rules {
-			if _, err := store.DeleteRule(ctx, r.ID); err != nil {
+			if _, err := store.DeleteRule(ctx, r.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("DeleteRule(): %v", err)
 			}
 		}
@@ -1749,7 +1749,7 @@ func TestDeleteRuleBumpCounts(t *testing.T) {
 		errs := make(chan error, racers)
 		for range racers {
 			go func() {
-				_, err := store.DeleteRule(ctx, rules[0].ID)
+				_, err := store.DeleteRule(ctx, rules[0].ID, testRequestID, testActor)
 				errs <- err
 			}()
 		}
@@ -1758,6 +1758,143 @@ func TestDeleteRuleBumpCounts(t *testing.T) {
 		}
 		if got, want := mustGetEnv(t, store, env.ID).Version, env.Version+1; got != want {
 			t.Fatalf("version = %d, want %d", got, want)
+		}
+	})
+}
+
+// A deletion is audit logged once, in the rule's environment and about its
+// flag, with everything the rule had, as made by the actor in the call, so
+// the log says who removed what and the rule could be made again from it. The
+// rules shifted to fill its position aren't logged: the deletion implies
+// their move.
+func TestDeleteRuleLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+	// entriesFor gives the entries logged in actor's call.
+	entriesFor := func(t *testing.T) []auditEntry {
+		t.Helper()
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		return got
+	}
+	// setUp gives rules a, b and c at positions 0 to 2 of one setting, b with
+	// values of its own, next to other flags and environments, all made as
+	// testActor.
+	setUp := func(t *testing.T) []database.Rule {
+		t.Helper()
+		setting := mustCreateRuleSetting(t, store)
+		mustCreateFlag(t, store, "dark-mode")
+		mustCreateEnv(t, store, "staging")
+		args := []database.CreateRuleParams{
+			{Name: "a", Serve: 1, Clauses: json.RawMessage(validClauses)},
+			{Name: "benin", Serve: 0.25, Clauses: json.RawMessage(otherClauses)},
+			{Name: "c", Serve: 1, Clauses: json.RawMessage(validClauses)},
+		}
+		var rules []database.Rule
+		for i, arg := range args {
+			arg.FlagSettingID, arg.Position = setting.ID, int32(i)
+			rules = append(rules, mustCreateRule(t, store, arg))
+		}
+		return rules
+	}
+
+	// Other flags and environments are around, and the deletion shifts c, so
+	// an entry for any of them would show.
+	t.Run("one entry for the rule", func(t *testing.T) {
+		rules := setUp(t)
+		setting := storedFlagSetting(t, store, rules[1].FlagSettingID)
+		before := auditLogCount(t, store)
+		if _, err := store.DeleteRule(ctx, rules[1].ID, requestID, actor); err != nil {
+			t.Fatalf("DeleteRule(): %v", err)
+		}
+		got := entriesFor(t)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		wantSameJSON(t, got[0].RuleOldClauses, otherClauses)
+		want := []auditEntry{{
+			ActorType: "user", ActorID: actor.ID, RequestID: requestID,
+			EnvironmentID: &setting.EnvironmentID, EnvironmentName: sql.NullString{String: "production", Valid: true},
+			FlagID: &setting.FlagID, FlagKey: sql.NullString{String: "new-checkout", Valid: true},
+			RuleID:          &rules[1].ID,
+			RuleOldName:     sql.NullString{String: "benin", Valid: true},
+			RuleOldServe:    sql.NullFloat64{Float64: 0.25, Valid: true},
+			RuleOldClauses:  rules[1].Clauses,
+			RuleOldPosition: sql.NullInt32{Int32: 1, Valid: true},
+			Action:          "rule-deleted", CreatedAt: got[0].CreatedAt,
+		}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: the shifted rule was logged", n, before+1)
+		}
+	})
+
+	t.Run("rejected deletion logs nothing", func(t *testing.T) {
+		rules := setUp(t)
+		archived := mustCreateFlag(t, store, "archived")
+		archivedRule := mustCreateRule(t, store, database.CreateRuleParams{
+			FlagSettingID: mustSettingID(t, store, archived.ID, storedFlagSetting(t, store, rules[0].FlagSettingID).EnvironmentID),
+			Name:          "a", Clauses: json.RawMessage(validClauses),
+		})
+		mustArchiveFlag(t, store, archived.ID)
+		before := auditLogCount(t, store)
+		for name, id := range map[string]uuid.UUID{
+			"unknown rule":  uuid.New(),
+			"archived flag": archivedRule.ID,
+		} {
+			if _, err := store.DeleteRule(ctx, id, requestID, actor); err == nil {
+				t.Fatalf("DeleteRule() of %s = nil error, want it rejected", name)
+			}
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries after deleting %s, want %d", n, name, before)
+			}
+		}
+	})
+
+	t.Run("failed change log logs nothing", func(t *testing.T) {
+		rules := setUp(t)
+		before := auditLogCount(t, store)
+		rejectNewChangeLogs(t, store)
+		if _, err := store.DeleteRule(ctx, rules[1].ID, requestID, actor); err == nil {
+			t.Fatal("DeleteRule() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	// A deletion nobody is on record as making doesn't happen: the rule is
+	// still there, and the rule after it is back at its position.
+	t.Run("failed audit log keeps the rule", func(t *testing.T) {
+		rules := setUp(t)
+		setting := storedFlagSetting(t, store, rules[0].FlagSettingID)
+		envBefore := mustGetEnv(t, store, setting.EnvironmentID)
+		changeLogsBefore := changeLogCount(t, store)
+		rejectNewAuditLogs(t, store)
+		got, err := store.DeleteRule(ctx, rules[1].ID, requestID, actor)
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't delete the rule"))
+		wantZeroRule(t, got)
+		var stored []database.Rule
+		for _, r := range rules {
+			stored = append(stored, storedRule(t, store, r.ID))
+		}
+		if diff := cmp.Diff(rules, stored); diff != "" {
+			t.Errorf("rules changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(envBefore, mustGetEnv(t, store, setting.EnvironmentID)); diff != "" {
+			t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if n := changeLogCount(t, store); n != changeLogsBefore {
+			t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
 		}
 	})
 }
@@ -1776,7 +1913,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 		mustCreateEnv(t, store, "staging")
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c")
 		before := changeLogCount(t, store)
-		if _, err := store.DeleteRule(ctx, rules[1].ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rules[1].ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		want := []database.ChangeLog{{
@@ -1805,7 +1942,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 			rules[i] = mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: setting.ID, Position: int32(i), Serve: float32(i+1) / 10, Clauses: json.RawMessage(validClauses)})
 		}
 		for _, i := range []int{3, 0, 4} {
-			if _, err := store.DeleteRule(ctx, rules[i].ID); err != nil {
+			if _, err := store.DeleteRule(ctx, rules[i].ID, testRequestID, testActor); err != nil {
 				t.Fatalf("DeleteRule(): %v", err)
 			}
 		}
@@ -1845,7 +1982,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 		if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 0}); err != nil {
 			t.Fatalf("ChangeRulePosition(): %v", err)
 		}
-		if _, err := store.DeleteRule(ctx, rules[1].ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rules[1].ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		logs := storedChangeLogsFor(t, store, "rule-deleted")
@@ -1867,7 +2004,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c")
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		for _, r := range rules {
-			if _, err := store.DeleteRule(ctx, r.ID); err != nil {
+			if _, err := store.DeleteRule(ctx, r.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("DeleteRule(): %v", err)
 			}
 		}
@@ -1900,7 +2037,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 		errs := make(chan error, racers)
 		for _, r := range rules {
 			go func() {
-				_, err := store.DeleteRule(ctx, r.ID)
+				_, err := store.DeleteRule(ctx, r.ID, testRequestID, testActor)
 				errs <- err
 			}()
 		}
@@ -1934,7 +2071,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 		errs := make(chan error, racers)
 		for range racers {
 			go func() {
-				_, err := store.DeleteRule(ctx, rule.ID)
+				_, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor)
 				errs <- err
 			}()
 		}
@@ -1950,12 +2087,12 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 	t.Run("not found logs nothing", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := mustCreateNamedRules(t, store, setting.ID, "a")[0]
-		if _, err := store.DeleteRule(ctx, rule.ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		before := changeLogCount(t, store)
 		for _, id := range []uuid.UUID{rule.ID, uuid.New(), uuid.Nil()} {
-			_, err := store.DeleteRule(ctx, id)
+			_, err := store.DeleteRule(ctx, id, testRequestID, testActor)
 			wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't delete the rule"))
 			if got := changeLogCount(t, store); got != before {
 				t.Fatalf("%d entries after deleting %v, want %d", got, id, before)
@@ -1967,7 +2104,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := mustCreateNamedRules(t, store, setting.ID, "a")[0]
 		rejectEnvBumps(t, store)
-		if _, err := store.DeleteRule(ctx, rule.ID); err == nil {
+		if _, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor); err == nil {
 			t.Fatal("DeleteRule() = nil error, want it to fail")
 		}
 		if n := len(storedChangeLogsFor(t, store, "rule-deleted")); n != 0 {
@@ -1982,7 +2119,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b")
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		rejectNewChangeLogs(t, store)
-		got, err := store.DeleteRule(ctx, rules[0].ID)
+		got, err := store.DeleteRule(ctx, rules[0].ID, testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't delete the rule"))
 		wantZeroRule(t, got)
 		wantRuleNames(t, store, setting.ID, "a", "b")
@@ -3045,7 +3182,7 @@ func TestChangeRulePositionLogsChange(t *testing.T) {
 		rules := mustCreateServedRules(t, setting.ID, 5)
 		move(t, rules[0].ID, 4)
 		move(t, rules[3].ID, 0)
-		if _, err := store.DeleteRule(ctx, rules[2].ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rules[2].ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		move(t, rules[4].ID, 2)
@@ -3765,7 +3902,7 @@ func TestDeleteRule(t *testing.T) {
 			Serve:         0.25,
 			Clauses:       json.RawMessage(validClauses),
 		})
-		got, err := store.DeleteRule(ctx, rule.ID)
+		got, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor)
 		if err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
@@ -3787,7 +3924,7 @@ func TestDeleteRule(t *testing.T) {
 		rule := create(t, setting.ID, 0)
 		kept := create(t, other.ID, 0)
 
-		if _, err := store.DeleteRule(ctx, rule.ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		if n := ruleCount(t, store); n != 1 {
@@ -3805,7 +3942,7 @@ func TestDeleteRule(t *testing.T) {
 				setting := mustCreateRuleSetting(t, store)
 				rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c", "d")
 
-				got, err := store.DeleteRule(ctx, rules[deleted].ID)
+				got, err := store.DeleteRule(ctx, rules[deleted].ID, testRequestID, testActor)
 				if err != nil {
 					t.Fatalf("DeleteRule(): %v", err)
 				}
@@ -3842,7 +3979,7 @@ func TestDeleteRule(t *testing.T) {
 	t.Run("a new rule fits after a delete", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c", "d")
-		if _, err := store.DeleteRule(ctx, rules[1].ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rules[1].ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		create(t, setting.ID, 0)
@@ -3865,7 +4002,7 @@ func TestDeleteRule(t *testing.T) {
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b")
 		want := mustCreateNamedRules(t, store, other.ID, "a", "b")
 
-		if _, err := store.DeleteRule(ctx, rules[0].ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rules[0].ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		got, err := store.ListRulesBySetting(ctx, other.ID)
@@ -3881,7 +4018,7 @@ func TestDeleteRule(t *testing.T) {
 	t.Run("not found moves nothing", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		want := mustCreateNamedRules(t, store, setting.ID, "a", "b")
-		_, err := store.DeleteRule(ctx, uuid.New())
+		_, err := store.DeleteRule(ctx, uuid.New(), testRequestID, testActor)
 		wantConnectErr(t, err, notFound)
 		got, err := store.ListRulesBySetting(ctx, setting.ID)
 		if err != nil {
@@ -3895,7 +4032,7 @@ func TestDeleteRule(t *testing.T) {
 	t.Run("leaves the flag setting alone", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := create(t, setting.ID, 0)
-		if _, err := store.DeleteRule(ctx, rule.ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		if diff := cmp.Diff(setting, storedFlagSetting(t, store, setting.ID)); diff != "" {
@@ -3906,7 +4043,7 @@ func TestDeleteRule(t *testing.T) {
 	t.Run("the position can be reused", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := create(t, setting.ID, 0)
-		if _, err := store.DeleteRule(ctx, rule.ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		again := create(t, setting.ID, 0)
@@ -3929,7 +4066,7 @@ func TestDeleteRule(t *testing.T) {
 		}
 		for name, id := range tests {
 			t.Run(name, func(t *testing.T) {
-				got, err := store.DeleteRule(ctx, id)
+				got, err := store.DeleteRule(ctx, id, testRequestID, testActor)
 				wantConnectErr(t, err, notFound)
 				wantZeroRule(t, got)
 				if diff := cmp.Diff(kept, storedRule(t, store, kept.ID)); diff != "" {
@@ -3942,10 +4079,10 @@ func TestDeleteRule(t *testing.T) {
 	t.Run("deleting twice", func(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := create(t, setting.ID, 0)
-		if _, err := store.DeleteRule(ctx, rule.ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("first DeleteRule(): %v", err)
 		}
-		got, err := store.DeleteRule(ctx, rule.ID)
+		got, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor)
 		wantConnectErr(t, err, notFound)
 		wantZeroRule(t, got)
 	})
@@ -3957,7 +4094,7 @@ func TestDeleteRule(t *testing.T) {
 		if _, err := store.DeleteFlag(ctx, setting.FlagID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteFlag(): %v", err)
 		}
-		_, err := store.DeleteRule(ctx, rule.ID)
+		_, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor)
 		wantConnectErr(t, err, notFound)
 	})
 
@@ -3993,7 +4130,7 @@ func TestDeleteRuleLeavesRuleUntilLocked(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := store.DeleteRule(ctx, rule.ID)
+		_, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor)
 		done <- err
 	}()
 	time.Sleep(200 * time.Millisecond)
@@ -4023,7 +4160,7 @@ func TestDeleteRuleRacing(t *testing.T) {
 	errs := make(chan error, racers)
 	for range racers {
 		go func() {
-			_, err := store.DeleteRule(ctx, rule.ID)
+			_, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor)
 			errs <- err
 		}()
 	}
@@ -4094,7 +4231,7 @@ func TestDeleteRuleWhileOthersMoveIt(t *testing.T) {
 
 	remove := func(id uuid.UUID) func() error {
 		return func() error {
-			_, err := store.DeleteRule(ctx, id)
+			_, err := store.DeleteRule(ctx, id, testRequestID, testActor)
 			return err
 		}
 	}
@@ -4135,7 +4272,7 @@ func TestDeleteRuleWhileItsFlagIsDeleted(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := store.DeleteRule(ctx, rule.ID)
+		_, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor)
 		done <- err
 	}()
 	time.Sleep(200 * time.Millisecond)
@@ -4171,7 +4308,7 @@ func TestDeleteRuleReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.DeleteRule(test.ctx, rule.ID)
+			got, err := store.DeleteRule(test.ctx, rule.ID, testRequestID, testActor)
 			wantConnectErr(t, err, test.want)
 			wantZeroRule(t, got)
 			if diff := cmp.Diff(rule, storedRule(t, store, rule.ID)); diff != "" {
@@ -4185,7 +4322,7 @@ func TestDeleteRuleReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.DeleteRule(context.Background(), rule.ID)
+		got, err := store.DeleteRule(context.Background(), rule.ID, testRequestID, testActor)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, message))
 		wantZeroRule(t, got)
 	})
@@ -4414,7 +4551,7 @@ func TestUpdateRule(t *testing.T) {
 
 		t.Run("deleted rule", func(t *testing.T) {
 			rule := create(t, setting.ID, 1)
-			if _, err := store.DeleteRule(ctx, rule.ID); err != nil {
+			if _, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor); err != nil {
 				t.Fatalf("DeleteRule(): %v", err)
 			}
 			got, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rule.ID, Name: "Everyone", Clauses: json.RawMessage(validClauses)}))
@@ -4676,7 +4813,7 @@ func TestCountRulesBySetting(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rule := create(t, setting.ID, 0)
 		create(t, setting.ID, 1)
-		if _, err := store.DeleteRule(ctx, rule.ID); err != nil {
+		if _, err := store.DeleteRule(ctx, rule.ID, testRequestID, testActor); err != nil {
 			t.Fatalf("DeleteRule(): %v", err)
 		}
 		wantCount(t, setting.ID, 1)
@@ -4951,7 +5088,7 @@ func TestChangeRulePositionWhileOthersChangeRules(t *testing.T) {
 	}
 	remove := func(id uuid.UUID) func() error {
 		return func() error {
-			_, err := store.DeleteRule(ctx, id)
+			_, err := store.DeleteRule(ctx, id, testRequestID, testActor)
 			return err
 		}
 	}
@@ -5193,7 +5330,7 @@ func TestRulesOfArchivedFlag(t *testing.T) {
 		},
 		"DeleteRule": {
 			call: func(_ database.FlagSetting, r database.Rule) (database.Rule, error) {
-				return store.DeleteRule(ctx, r.ID)
+				return store.DeleteRule(ctx, r.ID, testRequestID, testActor)
 			},
 			message: "can't delete rules of archived flag",
 		},

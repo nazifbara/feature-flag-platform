@@ -399,16 +399,26 @@ func (s *Service) ChangeRulePosition(ctx context.Context, req *flagsettingv1.Cha
 
 // DeleteRule deletes the rule with the requested id and returns it as it was,
 // at its old position. The store moves the rules after it up by one and
-// refuses rules of archived flags. The proto's rules reject an id that isn't a
-// UUID; parsing it again here only guards against a caller without them. Store
-// errors reach the client as they are, and a deleted rule that can't be read
-// gives Internal.
+// refuses rules of archived flags. It logs the deletion in the audit log, as
+// made by the call's actor in the call; without the actor or request ID it
+// fails as internal. The proto's rules reject an id that isn't a UUID; parsing
+// it again here only guards against a caller without them. Store errors reach
+// the client as they are, and a deleted rule that can't be read gives Internal.
 func (s *Service) DeleteRule(ctx context.Context, req *flagsettingv1.DeleteRuleRequest) (*flagsettingv1.DeleteRuleResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	ruleID, err := utils.ParseID(req.Id, "rule")
 	if err != nil {
 		return nil, err
 	}
-	rule, err := s.store.DeleteRule(ctx, ruleID)
+	rule, err := s.store.DeleteRule(ctx, ruleID, requestID, actor)
 	if err != nil {
 		return nil, err
 	}

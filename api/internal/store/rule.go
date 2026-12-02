@@ -212,8 +212,10 @@ func (s *Store) ListRulesBySetting(ctx context.Context, settingID uuid.UUID) ([]
 
 // DeleteRule deletes the rule with the given id and returns it as it was. Rules
 // after it get a position one lower, which fills the gap. It bumps the version of
-// the rule's environment and logs the deletion there.
-func (s *Store) DeleteRule(ctx context.Context, id uuid.UUID) (database.Rule, error) {
+// the rule's environment and logs the deletion there, and in the audit log with
+// the values the rule had, as made by actor in the call requestID identifies.
+// Only the deleted rule is audit logged; the others' shift follows from it.
+func (s *Store) DeleteRule(ctx context.Context, id uuid.UUID, requestID uuid.UUID, actor *Actor) (database.Rule, error) {
 	var deletedRule database.Rule
 	err := s.ExecTx(ctx, func(q *database.Queries) error {
 		if err := q.LockFlagEnvMatrix(ctx); err != nil {
@@ -253,6 +255,19 @@ func (s *Store) DeleteRule(ctx context.Context, id uuid.UUID) (database.Rule, er
 			return connect.NewError(connect.CodeFailedPrecondition, "can't delete rules of archived flag")
 		}
 		if err := q.IncrementEnvVersion(ctx, setting.EnvironmentID); err != nil {
+			return err
+		}
+		if err := q.AuditLogRuleDeleted(ctx, database.AuditLogRuleDeletedParams{
+			ActorType:     actor.Type,
+			ActorID:       actor.ID,
+			RequestID:     requestID,
+			RuleID:        deletedRule.ID,
+			OldName:       deletedRule.Name,
+			OldServe:      deletedRule.Serve,
+			OldClauses:    deletedRule.Clauses,
+			OldPosition:   deletedRule.Position,
+			FlagSettingID: deletedRule.FlagSettingID,
+		}); err != nil {
 			return err
 		}
 		return q.ChangeLogRuleDeleted(ctx, database.ChangeLogRuleDeletedParams{
