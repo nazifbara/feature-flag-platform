@@ -2981,3 +2981,84 @@ func TestChangeRulePositionWithoutActorOrRequestID(t *testing.T) {
 		})
 	}
 }
+
+// DeleteRule logs who deleted the rule and in which call: the actor and request
+// ID the client named in its headers, with the values the rule had.
+func TestDeleteRuleLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	client := newClient(t, st)
+	testutil.ResetDB(t, db)
+	fx := mustSetUp(t, st, "new-checkout", "production")
+	rule := mustCreateStoredRules(t, st, fx, "a", "b")[1]
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	_, err := client.DeleteRule(asActor(context.Background(), actorID, requestID), &flagsettingv1.DeleteRuleRequest{Id: rule.ID.String()})
+	if err != nil {
+		t.Fatalf("DeleteRule(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, EnvironmentID, FlagID, RuleID, Name string
+		Serve                                                              float32
+		Position                                                           int32
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, environment_id, flag_id, rule_id,
+		  rule_old_name, rule_old_serve, rule_old_position, rule_old_clauses
+		FROM audit_logs WHERE action = 'rule-deleted'`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	var clauses []json.RawMessage
+	for rows.Next() {
+		var e entry
+		var c json.RawMessage
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.FlagID, &e.RuleID,
+			&e.Name, &e.Serve, &e.Position, &c); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+		clauses = append(clauses, c)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	want := []entry{{"user", actorID.String(), requestID.String(), fx.env.ID.String(), fx.flag.ID.String(), rule.ID.String(), "b", rule.Serve, 1}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+	wantJSON(t, clauses[0], string(rule.Clauses))
+}
+
+// DeleteRule needs the call's actor and request ID to log the deletion, so a
+// server missing either interceptor is misconfigured: the call fails as
+// internal and the rule stays, even for an id that isn't a UUID.
+func TestDeleteRuleWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			fx := mustSetUp(t, st, "new-checkout", "production")
+			rule := mustCreateStoredRule(t, st, fx)
+			client := newClientWith(t, st, i, validate.NewServerInterceptor())
+			_, err := client.DeleteRule(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.DeleteRuleRequest{Id: rule.ID.String()})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			if !ruleExists(t, db, rule.ID.String()) {
+				t.Error("rule deleted by a failed call")
+			}
+			// The handler finds the misconfiguration before reading the
+			// request, so even an id that isn't a UUID gets Internal once
+			// validation doesn't catch it first.
+			unvalidated := newClientWith(t, st, i)
+			_, err = unvalidated.DeleteRule(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.DeleteRuleRequest{Id: "not-a-uuid"})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+		})
+	}
+}

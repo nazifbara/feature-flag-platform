@@ -461,3 +461,48 @@ INNER JOIN flag_settings AS fs ON r.flag_setting_id = fs.id
 INNER JOIN environments AS e ON fs.environment_id = e.id
 INNER JOIN flags AS f ON fs.flag_id = f.id
 WHERE r.id = sqlc.arg('rule_id');
+
+-- name: AuditLogRuleDeleted :exec
+-- Logs a rule's deletion once, in its setting's environment and about its
+-- flag, with the name, serve, clauses and position it had, as made by the
+-- actor in the call. The rule is gone by then, so its id and values are passed
+-- in; the environment and flag are read through its setting, which outlives
+-- it. The rules shifted to fill its position aren't logged: the deletion
+-- implies their move.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    environment_id,
+    environment_name,
+    flag_id,
+    flag_key,
+    rule_id,
+    rule_old_name,
+    rule_old_serve,
+    rule_old_clauses,
+    rule_old_position,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    e.id,
+    e.name,
+    f.id,
+    f.key,
+    sqlc.arg('rule_id')::uuid,
+    sqlc.arg('old_name')::varchar,
+    sqlc.arg('old_serve')::real,
+    sqlc.arg('old_clauses')::jsonb,
+    sqlc.arg('old_position')::integer,
+    'rule-deleted',
+    clock_timestamp()
+FROM flag_settings AS fs
+INNER JOIN environments AS e ON fs.environment_id = e.id
+INNER JOIN flags AS f ON fs.flag_id = f.id
+WHERE fs.id = sqlc.arg('flag_setting_id');

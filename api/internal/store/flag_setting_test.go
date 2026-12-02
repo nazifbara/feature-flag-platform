@@ -1660,7 +1660,7 @@ func TestWritesCanceledWhileWaitingForMatrixLock(t *testing.T) {
 			return err
 		}, "can't create the rule"},
 		"DeleteRule": {func(ctx context.Context, f fixture) error {
-			_, err := store.DeleteRule(ctx, f.rules[0].ID)
+			_, err := store.DeleteRule(ctx, f.rules[0].ID, testRequestID, testActor)
 			return err
 		}, "can't delete the rule"},
 		"UpdateRule": {func(ctx context.Context, f fixture) error {

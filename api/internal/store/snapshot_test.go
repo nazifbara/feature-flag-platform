@@ -251,7 +251,7 @@ func TestSnapshotEnvAndChangeLogAgree(t *testing.T) {
 			_, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 3})
 			return err
 		},
-		func() error { _, err := store.DeleteRule(ctx, rules[1].ID); return err },
+		func() error { _, err := store.DeleteRule(ctx, rules[1].ID, testRequestID, testActor); return err },
 		func() error {
 			_, err := store.UpdateFlag(ctx, checkout.ID, "checkout-v2", testRequestID, testActor)
 			return err
