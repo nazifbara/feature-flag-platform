@@ -86,6 +86,18 @@ func newClientWith(t *testing.T, st *store.Store, interceptors ...connect.Server
 	)
 }
 
+// recordHandlerErr gives an interceptor that keeps the error the handler
+// returned in *err. A client never gets an error's cause, so tests about the
+// cause read it there; it goes last, so nothing runs between it and the handler.
+func recordHandlerErr(err *error) connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			*err = next(ctx, spec, stream)
+			return *err
+		}
+	}
+}
+
 // asActor gives ctx with headers naming the user actorID as making the call,
 // in the call requestID identifies.
 func asActor(ctx context.Context, actorID, requestID uuid.UUID) context.Context {
@@ -1616,17 +1628,11 @@ func TestCreateRule(t *testing.T) {
 // Without the validation interceptor, the handler's own check still rejects
 // clauses the proto's rules would, before reaching the store. The
 // error keeps clausesToJSON's as its cause, for the logs; it isn't sent, so
-// it's read from the error the handler returned, before the client gets it.
+// it's read from the error the handler returned.
 func TestCreateRuleWithoutValidationRejectsBadClauses(t *testing.T) {
 	var handlerErr error
-	record := func(next connect.ServerFunc) connect.ServerFunc {
-		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-			handlerErr = next(ctx, spec, stream)
-			return handlerErr
-		}
-	}
 	client := newClientWith(t, newStore(t, testutil.UnreachableDB),
-		interceptor.NewActorInterceptor(), interceptor.NewRequestIDInterceptor(), record)
+		interceptor.NewActorInterceptor(), interceptor.NewRequestIDInterceptor(), recordHandlerErr(&handlerErr))
 	ctx := asActor(context.Background(), uuid.New(), uuid.NewV7())
 	clauses := map[string]*flagsettingv1.Clause{
 		"no operator":        boolClause("beta", flagsettingv1.Operator_OPERATOR_UNSPECIFIED, true),
@@ -2009,10 +2015,12 @@ func TestUpdateRule(t *testing.T) {
 // Without the validation interceptor, the handler's own checks still reject
 // paths that aren't one of the rule's values, and clauses the proto's rules
 // would, before reaching the store. A clause error keeps protovalidate's as
-// its cause.
+// its cause, read from the error the handler returned since it isn't sent.
 func TestUpdateRuleWithoutValidation(t *testing.T) {
-	svc := New(newStore(t, testutil.UnreachableDB))
-	ctx := context.Background()
+	var handlerErr error
+	svc := newClientWith(t, newStore(t, testutil.UnreachableDB),
+		interceptor.NewActorInterceptor(), interceptor.NewRequestIDInterceptor(), recordHandlerErr(&handlerErr))
+	ctx := asActor(context.Background(), uuid.New(), uuid.NewV7())
 	const id = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
 	for _, path := range []string{"", "position", "Name", "serve.value", "*"} {
 		t.Run(fmt.Sprintf("path %q", path), func(t *testing.T) {
@@ -2033,7 +2041,7 @@ func TestUpdateRuleWithoutValidation(t *testing.T) {
 				t.Fatalf("protovalidate.Validate(%v) took the clause", clause)
 			}
 			testutil.WantCode(t, err, connect.CodeInvalidArgument, "clause at index 0: "+want.Error())
-			if cause := errors.Unwrap(err); cause == nil || cause.Error() != want.Error() {
+			if cause := errors.Unwrap(handlerErr); cause == nil || cause.Error() != want.Error() {
 				t.Errorf("cause = %v, want %v", cause, want)
 			}
 		})
@@ -2790,6 +2798,93 @@ func TestCreateRuleWithoutActorOrRequestID(t *testing.T) {
 			unvalidated := newClientWith(t, st, i)
 			_, err = unvalidated.CreateRule(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.CreateRuleRequest{
 				FlagSettingId: "not-a-uuid", Name: "rule", Serve: 1, Clauses: betaClauses(),
+			})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+		})
+	}
+}
+
+// UpdateRule logs who changed the rule and in which call: the actor and request
+// ID the client named in its headers, with the new values next to the old.
+func TestUpdateRuleLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	client := newClient(t, st)
+	testutil.ResetDB(t, db)
+	fx := mustSetUp(t, st, "new-checkout", "production")
+	rule := mustCreateStoredRule(t, st, fx)
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	_, err := client.UpdateRule(asActor(context.Background(), actorID, requestID), &flagsettingv1.UpdateRuleRequest{
+		Id: rule.ID.String(), Name: "beta testers", Serve: 0.5, UpdateMask: mask("name", "serve"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateRule(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, EnvironmentID, FlagID, RuleID string
+		OldName, NewName                                             string
+		OldServe, NewServe                                           float32
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, environment_id, flag_id, rule_id,
+		  rule_old_name, rule_new_name, rule_old_serve, rule_new_serve
+		FROM audit_logs WHERE action = 'rule-updated'`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.FlagID, &e.RuleID,
+			&e.OldName, &e.NewName, &e.OldServe, &e.NewServe); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	want := []entry{{"user", actorID.String(), requestID.String(), fx.env.ID.String(), fx.flag.ID.String(), rule.ID.String(), rule.Name, "beta testers", rule.Serve, 0.5}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// UpdateRule needs the call's actor and request ID to log the change, so a
+// server missing either interceptor is misconfigured: the call fails as
+// internal and the rule stays as it was, even for an id that isn't a UUID.
+func TestUpdateRuleWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			fx := mustSetUp(t, st, "new-checkout", "production")
+			rule := mustCreateStoredRule(t, st, fx)
+			client := newClientWith(t, st, i, validate.NewServerInterceptor())
+			_, err := client.UpdateRule(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.UpdateRuleRequest{
+				Id: rule.ID.String(), Serve: 0.5, UpdateMask: mask("serve"),
+			})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			stored, err := st.ListRulesBySetting(context.Background(), fx.setting.ID)
+			if err != nil {
+				t.Fatalf("ListRulesBySetting(): %v", err)
+			}
+			if diff := cmp.Diff([]database.Rule{rule}, stored); diff != "" {
+				t.Errorf("rules changed after a failed update (-want +got):\n%s", diff)
+			}
+			// The handler finds the misconfiguration before reading the
+			// request, so even an id that isn't a UUID gets Internal once
+			// validation doesn't catch it first.
+			unvalidated := newClientWith(t, st, i)
+			_, err = unvalidated.UpdateRule(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.UpdateRuleRequest{
+				Id: "not-a-uuid", Serve: 0.5, UpdateMask: mask("serve"),
 			})
 			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
 		})

@@ -371,3 +371,52 @@ INNER JOIN flag_settings AS fs ON r.flag_setting_id = fs.id
 INNER JOIN environments AS e ON fs.environment_id = e.id
 INNER JOIN flags AS f ON fs.flag_id = f.id
 WHERE r.id = sqlc.arg('rule_id');
+
+-- name: AuditLogRuleUpdated :exec
+-- Logs a rule's new name, serve and clauses once, in its setting's environment
+-- and about its flag, next to the values they replaced, as made by the actor in
+-- the call. It reads the new values, so it runs after the rule is updated; the
+-- old ones are gone by then, so they're passed in. All three are logged,
+-- whichever of them changed. The position isn't: updates never move a rule.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    environment_id,
+    environment_name,
+    flag_id,
+    flag_key,
+    rule_id,
+    rule_old_name,
+    rule_new_name,
+    rule_old_serve,
+    rule_new_serve,
+    rule_old_clauses,
+    rule_new_clauses,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    e.id,
+    e.name,
+    f.id,
+    f.key,
+    r.id,
+    sqlc.arg('old_name')::varchar,
+    r.name,
+    sqlc.arg('old_serve')::real,
+    r.serve,
+    sqlc.arg('old_clauses')::jsonb,
+    r.clauses,
+    'rule-updated',
+    clock_timestamp()
+FROM rules AS r
+INNER JOIN flag_settings AS fs ON r.flag_setting_id = fs.id
+INNER JOIN environments AS e ON fs.environment_id = e.id
+INNER JOIN flags AS f ON fs.flag_id = f.id
+WHERE r.id = sqlc.arg('rule_id');
