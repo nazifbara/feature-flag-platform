@@ -538,6 +538,7 @@ func TestGetRequestIDIgnoresOtherKeys(t *testing.T) {
 	type otherKey string
 	want := uuid.NewV7()
 	for name, ctx := range map[string]context.Context{
+		//lint:ignore SA1029 a plain string key is the case under test.
 		"string key":        context.WithValue(context.Background(), "request-id", want),
 		"other package key": context.WithValue(context.Background(), otherKey("request-id"), want),
 	} {
@@ -720,6 +721,7 @@ func TestGetActorIgnoresOtherKeys(t *testing.T) {
 	type otherKey string
 	want := &store.Actor{Type: "user", ID: uuid.New()}
 	for name, ctx := range map[string]context.Context{
+		//lint:ignore SA1029 a plain string key is the case under test.
 		"string key":        context.WithValue(context.Background(), "actor", want),
 		"other package key": context.WithValue(context.Background(), otherKey("actor"), want),
 	} {
