@@ -2275,8 +2275,8 @@ func TestChangeRulePosition(t *testing.T) {
 // Without the validation interceptor, a negative position still reaches the
 // store's own check, which rejects it before using the database.
 func TestChangeRulePositionWithoutValidationRejectsNegativePositions(t *testing.T) {
-	svc := New(newStore(t, testutil.UnreachableDB))
-	_, err := svc.ChangeRulePosition(context.Background(), &flagsettingv1.ChangeRulePositionRequest{Id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8", Position: -1})
+	svc, ctx := newUnvalidatedClient(t, newStore(t, testutil.UnreachableDB))
+	_, err := svc.ChangeRulePosition(ctx, &flagsettingv1.ChangeRulePositionRequest{Id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8", Position: -1})
 	testutil.WantCode(t, err, connect.CodeInvalidArgument, "can't update a rule with a negative position")
 }
 
@@ -2885,6 +2885,97 @@ func TestUpdateRuleWithoutActorOrRequestID(t *testing.T) {
 			unvalidated := newClientWith(t, st, i)
 			_, err = unvalidated.UpdateRule(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.UpdateRuleRequest{
 				Id: "not-a-uuid", Serve: 0.5, UpdateMask: mask("serve"),
+			})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+		})
+	}
+}
+
+// ChangeRulePosition logs who moved the rule and in which call: the actor and
+// request ID the client named in its headers, with the position it left and
+// the one it took.
+func TestChangeRulePositionLogsAudit(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	client := newClient(t, st)
+	testutil.ResetDB(t, db)
+	fx := mustSetUp(t, st, "new-checkout", "production")
+	rule := mustCreateStoredRules(t, st, fx, "a", "b")[0]
+
+	actorID, requestID := uuid.New(), uuid.NewV7()
+	_, err := client.ChangeRulePosition(asActor(context.Background(), actorID, requestID), &flagsettingv1.ChangeRulePositionRequest{
+		Id: rule.ID.String(), Position: 1,
+	})
+	if err != nil {
+		t.Fatalf("ChangeRulePosition(): %v", err)
+	}
+
+	type entry struct {
+		ActorType, ActorID, RequestID, EnvironmentID, FlagID, RuleID string
+		OldPosition, NewPosition                                     int32
+	}
+	rows, err := db.Query(`
+		SELECT actor_type, actor_id, request_id, environment_id, flag_id, rule_id, rule_old_position, rule_new_position
+		FROM audit_logs WHERE action = 'rule-position-changed'`)
+	if err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	defer rows.Close()
+	var got []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.FlagID, &e.RuleID,
+			&e.OldPosition, &e.NewPosition); err != nil {
+			t.Fatalf("reading audit logs: %v", err)
+		}
+		got = append(got, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading audit logs: %v", err)
+	}
+	want := []entry{{"user", actorID.String(), requestID.String(), fx.env.ID.String(), fx.flag.ID.String(), rule.ID.String(), rule.Position, 1}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// ChangeRulePosition needs the call's actor and request ID to log the move, so
+// a server missing either interceptor is misconfigured: the call fails as
+// internal and the rules stay where they were, even for an id that isn't a
+// UUID.
+func TestChangeRulePositionWithoutActorOrRequestID(t *testing.T) {
+	db := testutil.OpenDB(t)
+	st := newStore(t, os.Getenv("TEST_DB_URL"))
+	for name, i := range map[string]connect.ServerInterceptor{
+		"no actor interceptor":      interceptor.NewRequestIDInterceptor(),
+		"no request ID interceptor": interceptor.NewActorInterceptor(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ResetDB(t, db)
+			fx := mustSetUp(t, st, "new-checkout", "production")
+			mustCreateStoredRules(t, st, fx, "a", "b")
+			before, err := st.ListRulesBySetting(context.Background(), fx.setting.ID)
+			if err != nil {
+				t.Fatalf("ListRulesBySetting(): %v", err)
+			}
+			client := newClientWith(t, st, i, validate.NewServerInterceptor())
+			_, err = client.ChangeRulePosition(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.ChangeRulePositionRequest{
+				Id: before[0].ID.String(), Position: 1,
+			})
+			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
+			after, err := st.ListRulesBySetting(context.Background(), fx.setting.ID)
+			if err != nil {
+				t.Fatalf("ListRulesBySetting(): %v", err)
+			}
+			if diff := cmp.Diff(before, after); diff != "" {
+				t.Errorf("rules changed after a failed move (-want +got):\n%s", diff)
+			}
+			// The handler finds the misconfiguration before reading the
+			// request, so even an id that isn't a UUID gets Internal once
+			// validation doesn't catch it first.
+			unvalidated := newClientWith(t, st, i)
+			_, err = unvalidated.ChangeRulePosition(asActor(context.Background(), uuid.New(), uuid.NewV7()), &flagsettingv1.ChangeRulePositionRequest{
+				Id: "not-a-uuid", Position: 1,
 			})
 			testutil.WantCode(t, err, connect.CodeInternal, connect.CodeInternal.String())
 		})

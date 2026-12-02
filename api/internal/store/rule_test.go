@@ -1402,7 +1402,7 @@ func TestCreateRuleWhileOthersChangeRules(t *testing.T) {
 		},
 		"ChangeRulePosition": {
 			write: func(rules []database.Rule) error {
-				_, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 2})
+				_, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 2})
 				return err
 			},
 			want: 4,
@@ -1468,7 +1468,7 @@ func ruleWrites(store *Store) map[string]ruleWrite {
 		},
 		"ChangeRulePosition": {
 			write: func(rule database.Rule) (database.Rule, error) {
-				return store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rule.ID, Position: 1})
+				return store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rule.ID, Position: 1})
 			},
 			message: "can't update the rule",
 		},
@@ -1512,7 +1512,7 @@ func TestRuleWritesFailedShift(t *testing.T) {
 		}, "can't delete the rule"},
 		// b moves from 1 to 0 to make room for a.
 		"ChangeRulePosition": {"position <> 0", func(rules []database.Rule) (database.Rule, error) {
-			return store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 1})
+			return store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 1})
 		}, "can't update the rule"},
 	}
 	for name, test := range tests {
@@ -1842,7 +1842,7 @@ func TestDeleteRuleLogsChange(t *testing.T) {
 		if _, err := store.UpdateFlag(ctx, setting.FlagID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
-		if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 0}); err != nil {
+		if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 0}); err != nil {
 			t.Fatalf("ChangeRulePosition(): %v", err)
 		}
 		if _, err := store.DeleteRule(ctx, rules[1].ID); err != nil {
@@ -2513,7 +2513,7 @@ func TestUpdateRuleLogsChange(t *testing.T) {
 		if _, err := store.UpdateFlag(ctx, setting.FlagID, "checkout-v2", testRequestID, testActor); err != nil {
 			t.Fatalf("UpdateFlag(): %v", err)
 		}
-		if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 0}); err != nil {
+		if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 0}); err != nil {
 			t.Fatalf("ChangeRulePosition(): %v", err)
 		}
 		if _, err := store.UpdateRule(ctx, testRequestID, testActor, fullRuleUpdate(database.UpdateRuleParams{ID: rules[1].ID, Name: "b", Serve: 0.75, Clauses: rules[1].Clauses})); err != nil {
@@ -2698,7 +2698,7 @@ func TestChangeRulePositionBumpCounts(t *testing.T) {
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c")
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		for i, position := range []int32{1, 2, 0} {
-			if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[0].ID, Position: position}); err != nil {
+			if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: position}); err != nil {
 				t.Fatalf("ChangeRulePosition(): %v", err)
 			}
 			if got, want := mustGetEnv(t, store, env.ID).Version, env.Version+int64(i)+1; got != want {
@@ -2712,7 +2712,7 @@ func TestChangeRulePositionBumpCounts(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b")
 		env := mustGetEnv(t, store, setting.EnvironmentID)
-		if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 1}); err != nil {
+		if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 1}); err != nil {
 			t.Fatalf("ChangeRulePosition(): %v", err)
 		}
 		if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
@@ -2725,7 +2725,7 @@ func TestChangeRulePositionBumpCounts(t *testing.T) {
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b")
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		for _, position := range []int32{-1, 2} {
-			if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[0].ID, Position: position}); err == nil {
+			if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: position}); err == nil {
 				t.Fatalf("ChangeRulePosition() to %d = nil error, want it rejected", position)
 			}
 			if diff := cmp.Diff(env, mustGetEnv(t, store, env.ID)); diff != "" {
@@ -2743,7 +2743,7 @@ func TestChangeRulePositionBumpCounts(t *testing.T) {
 		errs := make(chan error, racers)
 		for range racers {
 			go func() {
-				_, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 2})
+				_, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 2})
 				errs <- err
 			}()
 		}
@@ -2802,6 +2802,190 @@ func storedServes(t *testing.T, store *Store, settingID uuid.UUID) []float32 {
 	return serves
 }
 
+// A move is audit logged once, in its rule's environment and about its flag,
+// with the position it left and the one it took, as made by the actor in the
+// call. The rules it shifts aren't logged: their move follows from its own.
+func TestChangeRulePositionLogsAudit(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	// The actor's ID and the request ID differ, so swapping them shows.
+	actor := &Actor{Type: "user", ID: uuid.New()}
+	requestID := uuid.NewV7()
+	position := func(p int32) sql.NullInt32 { return sql.NullInt32{Int32: p, Valid: true} }
+	// entriesFor gives the entries logged in actor's call.
+	entriesFor := func(t *testing.T) []auditEntry {
+		t.Helper()
+		var got []auditEntry
+		for _, e := range storedAuditEntries(t, store) {
+			if e.RequestID == requestID {
+				got = append(got, e)
+			}
+		}
+		return got
+	}
+	// setUp gives rules a, b and c at positions 0 to 2 of one setting, next
+	// to other flags and environments, all made as testActor.
+	setUp := func(t *testing.T) []database.Rule {
+		t.Helper()
+		setting := mustCreateRuleSetting(t, store)
+		mustCreateFlag(t, store, "dark-mode")
+		mustCreateEnv(t, store, "staging")
+		var rules []database.Rule
+		for i, name := range []string{"a", "b", "c"} {
+			rules = append(rules, mustCreateRule(t, store, database.CreateRuleParams{
+				FlagSettingID: setting.ID, Position: int32(i), Name: name, Serve: 0.25, Clauses: json.RawMessage(validClauses),
+			}))
+		}
+		return rules
+	}
+	// storedRules reads rules back, to show none of them moved.
+	storedRules := func(t *testing.T, rules []database.Rule) []database.Rule {
+		t.Helper()
+		var got []database.Rule
+		for _, r := range rules {
+			got = append(got, storedRule(t, store, r.ID))
+		}
+		return got
+	}
+
+	// Other flags and environments are around, and the move shifts a and b,
+	// so an entry for any of them would show.
+	t.Run("one entry for the moved rule", func(t *testing.T) {
+		rules := setUp(t)
+		setting := storedFlagSetting(t, store, rules[0].FlagSettingID)
+		before := auditLogCount(t, store)
+		if _, err := store.ChangeRulePosition(ctx, requestID, actor, database.ChangeRulePositionParams{ID: rules[2].ID, Position: 0}); err != nil {
+			t.Fatalf("ChangeRulePosition(): %v", err)
+		}
+		got := entriesFor(t)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		want := []auditEntry{{
+			ActorType: "user", ActorID: actor.ID, RequestID: requestID,
+			EnvironmentID: &setting.EnvironmentID, EnvironmentName: sql.NullString{String: "production", Valid: true},
+			FlagID: &setting.FlagID, FlagKey: sql.NullString{String: "new-checkout", Valid: true},
+			RuleID: &rules[2].ID, RuleOldPosition: position(2), RuleNewPosition: position(0),
+			Action: "rule-position-changed", CreatedAt: got[0].CreatedAt,
+		}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+		}
+		if n := auditLogCount(t, store); n != before+1 {
+			t.Errorf("%d audit log entries, want %d: the shifted rules were logged", n, before+1)
+		}
+	})
+
+	// A rule moving down shifts the others up; the positions it left and took
+	// are logged the same way.
+	t.Run("moving down", func(t *testing.T) {
+		rules := setUp(t)
+		if _, err := store.ChangeRulePosition(ctx, requestID, actor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 2}); err != nil {
+			t.Fatalf("ChangeRulePosition(): %v", err)
+		}
+		got := entriesFor(t)
+		if len(got) != 1 {
+			t.Fatalf("%d audit log entries for the request, want 1: %+v", len(got), got)
+		}
+		if got[0].RuleID == nil || *got[0].RuleID != rules[0].ID {
+			t.Errorf("logged rule %v, want %v", got[0].RuleID, rules[0].ID)
+		}
+		if got[0].RuleOldPosition != position(0) || got[0].RuleNewPosition != position(2) {
+			t.Errorf("position logged %v -> %v, want 0 -> 2", got[0].RuleOldPosition, got[0].RuleNewPosition)
+		}
+	})
+
+	// The old position comes from the rule before the move, so moving twice
+	// logs each step, not the first position twice.
+	t.Run("each move logs the position it left", func(t *testing.T) {
+		rules := setUp(t)
+		for _, p := range []int32{1, 0} {
+			if _, err := store.ChangeRulePosition(ctx, requestID, actor, database.ChangeRulePositionParams{ID: rules[2].ID, Position: p}); err != nil {
+				t.Fatalf("ChangeRulePosition(%d): %v", p, err)
+			}
+		}
+		var got [][2]int32
+		for _, e := range entriesFor(t) {
+			got = append(got, [2]int32{e.RuleOldPosition.Int32, e.RuleNewPosition.Int32})
+		}
+		sort.Slice(got, func(i, j int) bool { return got[i][0] > got[j][0] })
+		if want := [][2]int32{{2, 1}, {1, 0}}; !slices.Equal(got, want) {
+			t.Errorf("logged positions (old, new) = %v, want %v", got, want)
+		}
+	})
+
+	// Nothing moved, so nobody moved anything.
+	t.Run("same position logs nothing", func(t *testing.T) {
+		rules := setUp(t)
+		before := auditLogCount(t, store)
+		if _, err := store.ChangeRulePosition(ctx, requestID, actor, database.ChangeRulePositionParams{ID: rules[1].ID, Position: 1}); err != nil {
+			t.Fatalf("ChangeRulePosition(): %v", err)
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Errorf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	t.Run("rejected move logs nothing", func(t *testing.T) {
+		rules := setUp(t)
+		archived := mustCreateFlag(t, store, "archived")
+		archivedRule := mustCreateRule(t, store, database.CreateRuleParams{
+			FlagSettingID: mustSettingID(t, store, archived.ID, storedFlagSetting(t, store, rules[0].FlagSettingID).EnvironmentID),
+			Name:          "a", Clauses: json.RawMessage(validClauses),
+		})
+		mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: archivedRule.FlagSettingID, Position: 1, Name: "b", Clauses: json.RawMessage(validClauses)})
+		mustArchiveFlag(t, store, archived.ID)
+		before := auditLogCount(t, store)
+		for name, arg := range map[string]database.ChangeRulePositionParams{
+			"negative position": {ID: rules[0].ID, Position: -1},
+			"position too high": {ID: rules[0].ID, Position: 3},
+			"unknown rule":      {ID: uuid.New(), Position: 0},
+			"archived flag":     {ID: archivedRule.ID, Position: 1},
+		} {
+			if _, err := store.ChangeRulePosition(ctx, requestID, actor, arg); err == nil {
+				t.Fatalf("ChangeRulePosition() with %s = nil error, want it rejected", name)
+			}
+			if n := auditLogCount(t, store); n != before {
+				t.Errorf("%d audit log entries after a move with %s, want %d", n, name, before)
+			}
+		}
+	})
+
+	t.Run("failed change log logs nothing", func(t *testing.T) {
+		rules := setUp(t)
+		before := auditLogCount(t, store)
+		rejectNewChangeLogs(t, store)
+		if _, err := store.ChangeRulePosition(ctx, requestID, actor, database.ChangeRulePositionParams{ID: rules[2].ID, Position: 0}); err == nil {
+			t.Fatal("ChangeRulePosition() = nil error, want it to fail")
+		}
+		if n := auditLogCount(t, store); n != before {
+			t.Fatalf("%d audit log entries, want %d", n, before)
+		}
+	})
+
+	// A move nobody is on record as making doesn't happen, and the rules it
+	// shifted go back where they were.
+	t.Run("failed audit log keeps the positions", func(t *testing.T) {
+		rules := setUp(t)
+		setting := storedFlagSetting(t, store, rules[0].FlagSettingID)
+		envBefore := mustGetEnv(t, store, setting.EnvironmentID)
+		changeLogsBefore := changeLogCount(t, store)
+		rejectNewAuditLogs(t, store)
+		got, err := store.ChangeRulePosition(ctx, requestID, actor, database.ChangeRulePositionParams{ID: rules[2].ID, Position: 0})
+		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the rule"))
+		wantZeroRule(t, got)
+		if diff := cmp.Diff(rules, storedRules(t, rules)); diff != "" {
+			t.Errorf("rules changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(envBefore, mustGetEnv(t, store, setting.EnvironmentID)); diff != "" {
+			t.Errorf("environment changed after a failed audit log (-want +got):\n%s", diff)
+		}
+		if n := changeLogCount(t, store); n != changeLogsBefore {
+			t.Errorf("%d change log entries after a failed audit log, want %d", n, changeLogsBefore)
+		}
+	})
+}
+
 // A moved rule is logged in its setting's environment, so SDKs can reorder
 // their rules.
 func TestChangeRulePositionLogsChange(t *testing.T) {
@@ -2820,7 +3004,7 @@ func TestChangeRulePositionLogsChange(t *testing.T) {
 	}
 	move := func(t *testing.T, id uuid.UUID, position int32) {
 		t.Helper()
-		if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: id, Position: position}); err != nil {
+		if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: id, Position: position}); err != nil {
 			t.Fatalf("ChangeRulePosition(): %v", err)
 		}
 	}
@@ -2945,7 +3129,7 @@ func TestChangeRulePositionLogsChange(t *testing.T) {
 			go func() {
 				// Each rule heads for the other end, so most of them still
 				// have somewhere to go when their turn comes.
-				_, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: r.ID, Position: int32(racers - 1 - i)})
+				_, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: r.ID, Position: int32(racers - 1 - i)})
 				errs <- err
 			}()
 		}
@@ -2983,7 +3167,7 @@ func TestChangeRulePositionLogsChange(t *testing.T) {
 		}
 		for name, arg := range tests {
 			t.Run(name, func(t *testing.T) {
-				if _, err := store.ChangeRulePosition(ctx, arg); err == nil {
+				if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, arg); err == nil {
 					t.Fatal("ChangeRulePosition() = nil error, want it rejected")
 				}
 				if got := changeLogCount(t, store); got != before {
@@ -2997,7 +3181,7 @@ func TestChangeRulePositionLogsChange(t *testing.T) {
 		setting := mustCreateRuleSetting(t, store)
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b")
 		rejectEnvBumps(t, store)
-		if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 1}); err == nil {
+		if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 1}); err == nil {
 			t.Fatal("ChangeRulePosition() = nil error, want it to fail")
 		}
 		if n := len(storedChangeLogsFor(t, store, "rule-position-changed")); n != 0 {
@@ -3012,7 +3196,7 @@ func TestChangeRulePositionLogsChange(t *testing.T) {
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c")
 		env := mustGetEnv(t, store, setting.EnvironmentID)
 		rejectNewChangeLogs(t, store)
-		got, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 2})
+		got, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 2})
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, "can't update the rule"))
 		wantZeroRule(t, got)
 		wantRuleNames(t, store, setting.ID, "a", "b", "c")
@@ -4617,7 +4801,7 @@ func TestChangeRulePosition(t *testing.T) {
 					before[r.Name] = r
 				}
 
-				moved, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[test.from].ID, Position: test.to})
+				moved, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[test.from].ID, Position: test.to})
 				if err != nil {
 					t.Fatalf("ChangeRulePosition(): %v", err)
 				}
@@ -4653,7 +4837,7 @@ func TestChangeRulePosition(t *testing.T) {
 			setting := mustCreateRuleSetting(t, store)
 			rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c")
 
-			got, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[position].ID, Position: position})
+			got, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[position].ID, Position: position})
 			if err != nil {
 				t.Fatalf("ChangeRulePosition(): %v", err)
 			}
@@ -4677,7 +4861,7 @@ func TestChangeRulePosition(t *testing.T) {
 		rules := mustCreateNamedRules(t, store, setting.ID, "a", "b", "c")
 		otherRules := mustCreateNamedRules(t, store, other.ID, "x", "y", "z")
 
-		if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 2}); err != nil {
+		if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 2}); err != nil {
 			t.Fatalf("ChangeRulePosition(): %v", err)
 		}
 		got, err := store.ListRulesBySetting(ctx, other.ID)
@@ -4696,7 +4880,7 @@ func TestChangeRulePosition(t *testing.T) {
 			rule database.Rule
 			to   int32
 		}{{rules[0], 2}, {rules[2], 0}, {rules[1], 1}} {
-			if _, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: move.rule.ID, Position: move.to}); err != nil {
+			if _, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: move.rule.ID, Position: move.to}); err != nil {
 				t.Fatalf("ChangeRulePosition(): %v", err)
 			}
 		}
@@ -4724,7 +4908,7 @@ func TestChangeRulePositionRejectsInvalid(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[1].ID, Position: test.position})
+			got, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[1].ID, Position: test.position})
 			wantConnectErr(t, err, connect.NewError(connect.CodeInvalidArgument, test.message))
 			wantZeroRule(t, got)
 			stored, err := store.ListRulesBySetting(ctx, setting.ID)
@@ -4740,7 +4924,7 @@ func TestChangeRulePositionRejectsInvalid(t *testing.T) {
 	t.Run("a lone rule can't move anywhere else", func(t *testing.T) {
 		lone := mustCreateRuleSetting(t, store)
 		rule := mustCreateRule(t, store, database.CreateRuleParams{FlagSettingID: lone.ID, Clauses: json.RawMessage(validClauses)})
-		got, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rule.ID, Position: 1})
+		got, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rule.ID, Position: 1})
 		wantConnectErr(t, err, connect.NewError(connect.CodeInvalidArgument, "can't update a rule with a position outside [0, 0]"))
 		wantZeroRule(t, got)
 	})
@@ -4748,7 +4932,7 @@ func TestChangeRulePositionRejectsInvalid(t *testing.T) {
 
 func TestChangeRulePositionNotFound(t *testing.T) {
 	store := newTestStore(t)
-	got, err := store.ChangeRulePosition(context.Background(), database.ChangeRulePositionParams{ID: uuid.New(), Position: 0})
+	got, err := store.ChangeRulePosition(context.Background(), testRequestID, testActor, database.ChangeRulePositionParams{ID: uuid.New(), Position: 0})
 	wantConnectErr(t, err, connect.NewError(connect.CodeNotFound, "can't update the rule"))
 	wantZeroRule(t, got)
 }
@@ -4761,7 +4945,7 @@ func TestChangeRulePositionWhileOthersChangeRules(t *testing.T) {
 
 	move := func(id uuid.UUID, position int32) func() error {
 		return func() error {
-			_, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: id, Position: position})
+			_, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: id, Position: position})
 			return err
 		}
 	}
@@ -4846,7 +5030,7 @@ func TestChangeRulePositionRacing(t *testing.T) {
 	errs := make(chan error, racers)
 	for i := range racers {
 		go func() {
-			_, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{
+			_, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{
 				ID:       rules[i%len(rules)].ID,
 				Position: int32(i * 5 % len(rules)),
 			})
@@ -4898,7 +5082,7 @@ func TestChangeRulePositionWhileItsFlagIsDeleted(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 1})
+		_, err := store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: rules[0].ID, Position: 1})
 		done <- err
 	}()
 	time.Sleep(200 * time.Millisecond)
@@ -4935,7 +5119,7 @@ func TestChangeRulePositionReportsErrors(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := store.ChangeRulePosition(test.ctx, arg)
+			got, err := store.ChangeRulePosition(test.ctx, testRequestID, testActor, arg)
 			wantConnectErr(t, err, test.want)
 			wantZeroRule(t, got)
 			stored, err := store.ListRulesBySetting(context.Background(), setting.ID)
@@ -4953,7 +5137,7 @@ func TestChangeRulePositionReportsErrors(t *testing.T) {
 		if err := store.db.Close(); err != nil {
 			t.Fatalf("closing the database: %v", err)
 		}
-		got, err := store.ChangeRulePosition(context.Background(), arg)
+		got, err := store.ChangeRulePosition(context.Background(), testRequestID, testActor, arg)
 		wantConnectErr(t, err, connect.NewError(connect.CodeInternal, message))
 		wantZeroRule(t, got)
 	})
@@ -4983,7 +5167,7 @@ func TestRulesOfArchivedFlag(t *testing.T) {
 		},
 		"ChangeRulePosition": {
 			call: func(_ database.FlagSetting, r database.Rule) (database.Rule, error) {
-				return store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: r.ID, Position: 1})
+				return store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: r.ID, Position: 1})
 			},
 			message: "can't update rules of archived flag",
 		},
@@ -4991,7 +5175,7 @@ func TestRulesOfArchivedFlag(t *testing.T) {
 		// whatever the request.
 		"ChangeRulePosition to its own position": {
 			call: func(_ database.FlagSetting, r database.Rule) (database.Rule, error) {
-				return store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: r.ID, Position: r.Position})
+				return store.ChangeRulePosition(ctx, testRequestID, testActor, database.ChangeRulePositionParams{ID: r.ID, Position: r.Position})
 			},
 			message: "can't update rules of archived flag",
 		},

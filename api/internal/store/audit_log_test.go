@@ -190,6 +190,7 @@ type auditEntry struct {
 	RuleNewServe       sql.NullFloat64
 	RuleOldClauses     []byte
 	RuleNewClauses     []byte
+	RuleOldPosition    sql.NullInt32
 	RuleNewPosition    sql.NullInt32
 	Action             string
 	CreatedAt          time.Time
@@ -204,7 +205,7 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 		SELECT actor_type, actor_id, request_id, environment_id, environment_name, environment_old_name, flag_id, flag_key,
 		  flag_old_key, setting_old_enabled, setting_new_enabled, setting_old_fallthrough, setting_new_fallthrough,
 		  rule_id, rule_old_name, rule_new_name, rule_old_serve, rule_new_serve, rule_old_clauses, rule_new_clauses,
-		  rule_new_position, action, created_at
+		  rule_old_position, rule_new_position, action, created_at
 		FROM audit_logs ORDER BY environment_name NULLS FIRST, action, flag_key NULLS FIRST`)
 	if err != nil {
 		t.Fatalf("reading audit logs: %v", err)
@@ -216,7 +217,7 @@ func storedAuditEntries(t *testing.T, store *Store) []auditEntry {
 		if err := rows.Scan(&e.ActorType, &e.ActorID, &e.RequestID, &e.EnvironmentID, &e.EnvironmentName, &e.EnvironmentOldName, &e.FlagID, &e.FlagKey,
 			&e.FlagOldKey, &e.OldEnabled, &e.NewEnabled, &e.OldFallthrough, &e.NewFallthrough,
 			&e.RuleID, &e.RuleOldName, &e.RuleNewName, &e.RuleOldServe, &e.RuleNewServe, &e.RuleOldClauses, &e.RuleNewClauses,
-			&e.RuleNewPosition, &e.Action, &e.CreatedAt); err != nil {
+			&e.RuleOldPosition, &e.RuleNewPosition, &e.Action, &e.CreatedAt); err != nil {
 			t.Fatalf("reading audit logs: %v", err)
 		}
 		entries = append(entries, e)
@@ -989,6 +990,61 @@ func TestAuditLogRuleUpdated(t *testing.T) {
 	want.RuleOldName, want.RuleNewName = sql.NullString{String: "benin", Valid: true}, sql.NullString{String: "togo", Valid: true}
 	want.RuleOldServe, want.RuleNewServe = sql.NullFloat64{Float64: 0.25, Valid: true}, sql.NullFloat64{Float64: 0.5, Valid: true}
 	want.RuleOldClauses, want.RuleNewClauses = old.Clauses, rule.Clauses
+	if diff := cmp.Diff([]auditEntry{want}, got); diff != "" {
+		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// A move is logged once, in its rule's environment and about its flag, with
+// the new position read from the rule next to the old one passed in, as made
+// by the actor in the call. Nothing else about the rule is logged, and other
+// rules, the ones it shifted included, have nothing logged.
+func TestAuditLogRulePositionChanged(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	testutil.ResetDB(t, store.db)
+	c := setUpFlagCreation(t, store)
+	// The rules are written with the bare queries, which log nothing, so the
+	// audit log only holds what AuditLogRulePositionChanged writes.
+	insert := func(env database.Environment, position int32, name string) database.Rule {
+		t.Helper()
+		r, err := store.Queries.CreateRule(ctx, database.CreateRuleParams{
+			FlagSettingID: mustSettingID(t, store, c.flag.ID, env.ID),
+			Position:      position, Name: name, Serve: 0.25, Clauses: json.RawMessage(validClauses),
+		})
+		if err != nil {
+			t.Fatalf("inserting rule %q: %v", name, err)
+		}
+		return r
+	}
+	first := insert(c.staging, 0, "first")
+	moved := insert(c.staging, 1, "benin")
+	insert(c.production, 0, "elsewhere")
+	// Swap the two staging rules, through a free position since positions are
+	// unique in a setting.
+	for _, step := range []struct {
+		id       uuid.UUID
+		position int32
+	}{{first.ID, 2}, {moved.ID, 0}, {first.ID, 1}} {
+		if _, err := store.Queries.ChangeRulePosition(ctx, database.ChangeRulePositionParams{ID: step.id, Position: step.position}); err != nil {
+			t.Fatalf("moving rule %v to %d: %v", step.id, step.position, err)
+		}
+	}
+
+	err := store.Queries.AuditLogRulePositionChanged(ctx, database.AuditLogRulePositionChangedParams{
+		ActorType: "user", ActorID: c.actorID, RequestID: c.requestID, OldPosition: 1, RuleID: moved.ID,
+	})
+	if err != nil {
+		t.Fatalf("AuditLogRulePositionChanged(): %v", err)
+	}
+	got := storedAuditEntries(t, store)
+	if len(got) != 1 {
+		t.Fatalf("%d audit log entries, want 1: %+v", len(got), got)
+	}
+	want := c.entry(&c.staging, "rule-position-changed", sql.NullBool{}, sql.NullFloat64{}, got[0].CreatedAt)
+	want.RuleID = &moved.ID
+	want.RuleOldPosition = sql.NullInt32{Int32: 1, Valid: true}
+	want.RuleNewPosition = sql.NullInt32{Int32: 0, Valid: true}
 	if diff := cmp.Diff([]auditEntry{want}, got); diff != "" {
 		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
 	}

@@ -420,3 +420,44 @@ INNER JOIN flag_settings AS fs ON r.flag_setting_id = fs.id
 INNER JOIN environments AS e ON fs.environment_id = e.id
 INNER JOIN flags AS f ON fs.flag_id = f.id
 WHERE r.id = sqlc.arg('rule_id');
+
+-- name: AuditLogRulePositionChanged :exec
+-- Logs a rule's move once, in its setting's environment and about its flag,
+-- with its new position next to the one it left, as made by the actor in the
+-- call. It reads the new position, so it runs after the rule is moved; the old
+-- one is gone by then, so it's passed in. The rules shifted to keep positions
+-- contiguous aren't logged: the move implies theirs.
+INSERT INTO audit_logs (
+    id,
+    actor_type,
+    actor_id,
+    request_id,
+    environment_id,
+    environment_name,
+    flag_id,
+    flag_key,
+    rule_id,
+    rule_old_position,
+    rule_new_position,
+    action,
+    created_at
+)
+SELECT
+    gen_random_uuid(),
+    sqlc.arg('actor_type'),
+    sqlc.arg('actor_id'),
+    sqlc.arg('request_id'),
+    e.id,
+    e.name,
+    f.id,
+    f.key,
+    r.id,
+    sqlc.arg('old_position')::integer,
+    r.position,
+    'rule-position-changed',
+    clock_timestamp()
+FROM rules AS r
+INNER JOIN flag_settings AS fs ON r.flag_setting_id = fs.id
+INNER JOIN environments AS e ON fs.environment_id = e.id
+INNER JOIN flags AS f ON fs.flag_id = f.id
+WHERE r.id = sqlc.arg('rule_id');

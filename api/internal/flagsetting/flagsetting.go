@@ -360,17 +360,28 @@ func (s *Service) UpdateRule(ctx context.Context, req *flagsettingv1.UpdateRuleR
 }
 
 // ChangeRulePosition moves the rule with the requested id to the requested
-// position, checked by the store, and returns the rule as stored. The proto's
-// rules reject an id that isn't a UUID and a negative position; checking again
+// position, checked by the store, and returns the rule as stored. The store logs
+// the move in the audit log, as made by the call's actor in the call; without
+// the actor or request ID it fails as internal. The proto's rules reject an id
+// that isn't a UUID and a negative position; checking again
 // here and in the store only guards against a caller without them. Store errors
 // reach the client as they are, and a stored rule that can't be read back gives
 // Internal.
 func (s *Service) ChangeRulePosition(ctx context.Context, req *flagsettingv1.ChangeRulePositionRequest) (*flagsettingv1.ChangeRulePositionResponse, error) {
+	actor, err := interceptor.GetActor(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+	requestID, err := interceptor.GetRequestID(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
 	ruleID, err := utils.ParseID(req.Id, "rule")
 	if err != nil {
 		return nil, err
 	}
-	rule, err := s.store.ChangeRulePosition(ctx, database.ChangeRulePositionParams{
+	rule, err := s.store.ChangeRulePosition(ctx, requestID, actor, database.ChangeRulePositionParams{
 		ID:       ruleID,
 		Position: req.Position,
 	})
