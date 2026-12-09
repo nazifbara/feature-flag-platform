@@ -13,6 +13,7 @@ import (
 	"uuid"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/lib/pq"
 	"github.com/nazifbara/feature-flag-platform/api/internal/database"
 	"github.com/nazifbara/feature-flag-platform/api/internal/testutil"
@@ -1100,5 +1101,260 @@ func TestAuditLogRuleDeleted(t *testing.T) {
 	want.RuleOldPosition = sql.NullInt32{Int32: 1, Valid: true}
 	if diff := cmp.Diff([]auditEntry{want}, got); diff != "" {
 		t.Errorf("audit log entries mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// listedEntry is an entry as the tests of ListAuditLogs set it up: what the
+// filters and the order look at.
+type listedEntry struct {
+	id, actorID     uuid.UUID
+	envID, flagID   *uuid.UUID
+	envName         string
+	envOldName      string
+	flagKey, oldKey string
+	action          string
+	createdAt       time.Time
+}
+
+// insertListedEntry stores e with what its action requires, the setting
+// values a setting-created entry needs included.
+func insertListedEntry(t *testing.T, store *Store, e listedEntry) {
+	t.Helper()
+	null := func(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
+	var enabled sql.NullBool
+	var fall sql.NullFloat64
+	if e.action == "setting-created" {
+		enabled, fall = sql.NullBool{Valid: true}, sql.NullFloat64{Valid: true}
+	}
+	_, err := store.db.Exec(`
+		INSERT INTO audit_logs (id, actor_type, actor_id, request_id, environment_id, environment_name,
+		  environment_old_name, flag_id, flag_key, flag_old_key, setting_new_enabled, setting_new_fallthrough,
+		  action, created_at)
+		VALUES ($1, 'user', $2, gen_random_uuid(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		e.id, e.actorID, e.envID, null(e.envName), null(e.envOldName), e.flagID, null(e.flagKey), null(e.oldKey),
+		enabled, fall, e.action, e.createdAt)
+	if err != nil {
+		t.Fatalf("inserting the %s entry: %v", e.action, err)
+	}
+}
+
+// listAllAuditLogs pages through ListAuditLogs with params, pageSize entries
+// at a time, each page starting after the last entry of the one before, and
+// gives the ids of every entry listed, in order.
+func listAllAuditLogs(t *testing.T, store *Store, params database.ListAuditLogsParams, pageSize int32) []uuid.UUID {
+	t.Helper()
+	params.Limit = pageSize
+	var ids []uuid.UUID
+	for range 100 {
+		page, err := store.Queries.ListAuditLogs(context.Background(), params)
+		if err != nil {
+			t.Fatalf("ListAuditLogs(): %v", err)
+		}
+		if len(page) > int(pageSize) {
+			t.Fatalf("ListAuditLogs() gave %d entries, want at most the limit, %d", len(page), pageSize)
+		}
+		for _, e := range page {
+			ids = append(ids, e.ID)
+		}
+		if len(page) < int(pageSize) {
+			return ids
+		}
+		last := page[len(page)-1]
+		params.AfterCreatedAt = sql.NullTime{Time: last.CreatedAt, Valid: true}
+		params.AfterID = &last.ID
+	}
+	t.Fatal("ListAuditLogs() still giving full pages after 100 of them")
+	return nil
+}
+
+// newestFirst gives the ids of entries in the order ListAuditLogs lists them:
+// newest first, then by id, highest first, which is the order Postgres gives
+// UUIDs, byte by byte.
+func newestFirst(entries []listedEntry) []uuid.UUID {
+	sorted := slices.Clone(entries)
+	slices.SortFunc(sorted, func(a, b listedEntry) int {
+		if c := b.createdAt.Compare(a.createdAt); c != 0 {
+			return c
+		}
+		return strings.Compare(b.id.String(), a.id.String())
+	})
+	ids := make([]uuid.UUID, len(sorted))
+	for i, e := range sorted {
+		ids[i] = e.id
+	}
+	return ids
+}
+
+// Admins page through the audit log newest first, so every entry is listed
+// exactly once however the pages fall, entries one write logs at one time
+// included, and the limit caps each page.
+func TestListAuditLogsPages(t *testing.T) {
+	store := newTestStore(t)
+	testutil.ResetDB(t, store.db)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var entries []listedEntry
+	// Six entries share a time, as the settings created with one flag do,
+	// with one before them and one after.
+	for i, at := range []time.Time{base, base.Add(time.Hour), base.Add(time.Hour), base.Add(time.Hour),
+		base.Add(time.Hour), base.Add(time.Hour), base.Add(time.Hour), base.Add(2 * time.Hour)} {
+		flagID := uuid.New()
+		e := listedEntry{id: uuid.New(), actorID: uuid.New(), flagID: &flagID,
+			flagKey: fmt.Sprintf("flag-%d", i), action: "flag-created", createdAt: at}
+		insertListedEntry(t, store, e)
+		entries = append(entries, e)
+	}
+	want := newestFirst(entries)
+
+	for _, pageSize := range []int32{1, 2, 3, 4, 8, 9} {
+		t.Run(fmt.Sprintf("pages of %d", pageSize), func(t *testing.T) {
+			if diff := cmp.Diff(want, listAllAuditLogs(t, store, database.ListAuditLogsParams{}, pageSize)); diff != "" {
+				t.Errorf("listed ids mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Each filter keeps only the entries it names, and filters given together keep
+// only the entries every one of them keeps. Filtering by an environment keeps
+// a flag's own actions, which name none, as they affect every environment.
+// Filtering by a key pattern keeps entries made under a key it matches, as the
+// flag's key or the key a rename replaced, whichever flag had it.
+func TestListAuditLogsFilters(t *testing.T) {
+	store := newTestStore(t)
+	testutil.ResetDB(t, store.db)
+	alice, bob := uuid.New(), uuid.New()
+	production, staging := uuid.New(), uuid.New()
+	// checkout is created, renamed to checkout-v2 and deleted, then a new
+	// flag takes the key checkout.
+	checkout, darkMode, newCheckout := uuid.New(), uuid.New(), uuid.New()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(hours int) time.Time { return base.Add(time.Duration(hours) * time.Hour) }
+	entry := func(action string, actor uuid.UUID, env *uuid.UUID, envName string, flag *uuid.UUID, key, oldKey string, hours int) listedEntry {
+		return listedEntry{id: uuid.New(), actorID: actor, envID: env, envName: envName,
+			flagID: flag, flagKey: key, oldKey: oldKey, action: action, createdAt: at(hours)}
+	}
+	prodCreated := entry("environment-created", alice, &production, "production", nil, "", "", 1)
+	stagingCreated := entry("environment-created", bob, &staging, "staging", nil, "", "", 1)
+	checkoutCreated := entry("flag-created", alice, nil, "", &checkout, "checkout", "", 2)
+	checkoutInProd := entry("setting-created", alice, &production, "production", &checkout, "checkout", "", 2)
+	checkoutInStaging := entry("setting-created", alice, &staging, "staging", &checkout, "checkout", "", 2)
+	checkoutRenamed := entry("flag-updated", bob, nil, "", &checkout, "checkout-v2", "checkout", 3)
+	darkModeCreated := entry("flag-created", bob, nil, "", &darkMode, "dark-mode", "", 4)
+	darkModeInProd := entry("setting-created", bob, &production, "production", &darkMode, "dark-mode", "", 4)
+	checkoutDeleted := entry("flag-deleted", alice, nil, "", &checkout, "checkout-v2", "", 5)
+	newCheckoutCreated := entry("flag-created", alice, nil, "", &newCheckout, "checkout", "", 6)
+	all := []listedEntry{prodCreated, stagingCreated, checkoutCreated, checkoutInProd, checkoutInStaging,
+		checkoutRenamed, darkModeCreated, darkModeInProd, checkoutDeleted, newCheckoutCreated}
+	for _, e := range all {
+		insertListedEntry(t, store, e)
+	}
+
+	key := func(k string) sql.NullString { return sql.NullString{String: k, Valid: true} }
+	tests := []struct {
+		name   string
+		params database.ListAuditLogsParams
+		want   []listedEntry
+	}{
+		{"no filter", database.ListAuditLogsParams{}, all},
+		{"actor", database.ListAuditLogsParams{ActorID: &alice},
+			[]listedEntry{prodCreated, checkoutCreated, checkoutInProd, checkoutInStaging, checkoutDeleted, newCheckoutCreated}},
+		{"environment keeps flags' own actions", database.ListAuditLogsParams{EnvironmentID: &production},
+			[]listedEntry{prodCreated, checkoutCreated, checkoutInProd, checkoutRenamed, darkModeCreated, darkModeInProd, checkoutDeleted, newCheckoutCreated}},
+		{"flag id across renames and deletion", database.ListAuditLogsParams{FlagID: &checkout},
+			[]listedEntry{checkoutCreated, checkoutInProd, checkoutInStaging, checkoutRenamed, checkoutDeleted}},
+		{"key, as key or replaced key, of any flag", database.ListAuditLogsParams{FlagKey: key("checkout")},
+			[]listedEntry{checkoutCreated, checkoutInProd, checkoutInStaging, checkoutRenamed, newCheckoutCreated}},
+		{"key a rename gave", database.ListAuditLogsParams{FlagKey: key("checkout-v2")},
+			[]listedEntry{checkoutRenamed, checkoutDeleted}},
+		// Keys hold only letters, digits and -, so a % or _ in the key filter
+		// can only be a wildcard.
+		{"key pattern", database.ListAuditLogsParams{FlagKey: key("checkout%")},
+			[]listedEntry{checkoutCreated, checkoutInProd, checkoutInStaging, checkoutRenamed, checkoutDeleted, newCheckoutCreated}},
+		{"key pattern for a single character", database.ListAuditLogsParams{FlagKey: key("dark_mode")},
+			[]listedEntry{darkModeCreated, darkModeInProd}},
+		{"key and flag id", database.ListAuditLogsParams{FlagKey: key("checkout"), FlagID: &newCheckout},
+			[]listedEntry{newCheckoutCreated}},
+		{"environment and flag", database.ListAuditLogsParams{EnvironmentID: &production, FlagID: &checkout},
+			[]listedEntry{checkoutCreated, checkoutInProd, checkoutRenamed, checkoutDeleted}},
+		{"from inclusive, to exclusive", database.ListAuditLogsParams{
+			From: sql.NullTime{Time: at(2), Valid: true}, To: sql.NullTime{Time: at(4), Valid: true}},
+			[]listedEntry{checkoutCreated, checkoutInProd, checkoutInStaging, checkoutRenamed}},
+		{"from only", database.ListAuditLogsParams{From: sql.NullTime{Time: at(5), Valid: true}},
+			[]listedEntry{checkoutDeleted, newCheckoutCreated}},
+		{"to only", database.ListAuditLogsParams{To: sql.NullTime{Time: at(2), Valid: true}},
+			[]listedEntry{prodCreated, stagingCreated}},
+		{"nothing matches", database.ListAuditLogsParams{ActorID: &bob, FlagID: &newCheckout}, nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// Pages of 2 make every filter work across pages too.
+			got := listAllAuditLogs(t, store, test.params, 2)
+			if diff := cmp.Diff(newestFirst(test.want), got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("listed ids mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Filtering by an environment name pattern keeps entries made under a name it
+// matches, as the environment's name or the name a rename replaced, whichever
+// environment had it, so a deleted environment's history can be found by
+// name. Like filtering by an environment's id, it keeps a flag's own actions,
+// as they affect every environment.
+func TestListAuditLogsEnvironmentNameFilter(t *testing.T) {
+	store := newTestStore(t)
+	testutil.ResetDB(t, store.db)
+	actor := uuid.New()
+	// prod is created, renamed to production and deleted, then a new
+	// environment takes the name prod.
+	prod, newProd, staging, checkout := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(hours int) time.Time { return base.Add(time.Duration(hours) * time.Hour) }
+	env := func(action string, id *uuid.UUID, name, oldName string, hours int) listedEntry {
+		return listedEntry{id: uuid.New(), actorID: actor, envID: id, envName: name, envOldName: oldName,
+			action: action, createdAt: at(hours)}
+	}
+	setting := func(id *uuid.UUID, name string, hours int) listedEntry {
+		return listedEntry{id: uuid.New(), actorID: actor, envID: id, envName: name, flagID: &checkout,
+			flagKey: "checkout", action: "setting-created", createdAt: at(hours)}
+	}
+	prodCreated := env("environment-created", &prod, "prod", "", 1)
+	stagingCreated := env("environment-created", &staging, "staging", "", 1)
+	checkoutInProd := setting(&prod, "prod", 2)
+	checkoutInStaging := setting(&staging, "staging", 2)
+	prodRenamed := env("environment-renamed", &prod, "production", "prod", 3)
+	checkoutArchived := listedEntry{id: uuid.New(), actorID: actor, flagID: &checkout, flagKey: "checkout",
+		action: "flag-archived", createdAt: at(4)}
+	prodDeleted := env("environment-deleted", &prod, "production", "", 5)
+	newProdCreated := env("environment-created", &newProd, "prod", "", 6)
+	for _, e := range []listedEntry{prodCreated, stagingCreated, checkoutInProd, checkoutInStaging,
+		prodRenamed, checkoutArchived, prodDeleted, newProdCreated} {
+		insertListedEntry(t, store, e)
+	}
+
+	name := func(n string) sql.NullString { return sql.NullString{String: n, Valid: true} }
+	tests := []struct {
+		name   string
+		params database.ListAuditLogsParams
+		want   []listedEntry
+	}{
+		{"name, as name or replaced name, of any environment", database.ListAuditLogsParams{EnvironmentName: name("prod")},
+			[]listedEntry{prodCreated, checkoutInProd, prodRenamed, checkoutArchived, newProdCreated}},
+		{"name a rename gave", database.ListAuditLogsParams{EnvironmentName: name("production")},
+			[]listedEntry{prodRenamed, checkoutArchived, prodDeleted}},
+		{"name pattern", database.ListAuditLogsParams{EnvironmentName: name("prod%")},
+			[]listedEntry{prodCreated, checkoutInProd, prodRenamed, checkoutArchived, prodDeleted, newProdCreated}},
+		{"name and environment id", database.ListAuditLogsParams{EnvironmentName: name("prod"), EnvironmentID: &newProd},
+			[]listedEntry{checkoutArchived, newProdCreated}},
+		{"name and flag", database.ListAuditLogsParams{EnvironmentName: name("staging"), FlagID: &checkout},
+			[]listedEntry{checkoutInStaging, checkoutArchived}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := listAllAuditLogs(t, store, test.params, 2)
+			if diff := cmp.Diff(newestFirst(test.want), got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("listed ids mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

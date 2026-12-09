@@ -506,3 +506,63 @@ FROM flag_settings AS fs
 INNER JOIN environments AS e ON fs.environment_id = e.id
 INNER JOIN flags AS f ON fs.flag_id = f.id
 WHERE fs.id = sqlc.arg('flag_setting_id');
+
+
+-- name: ListAuditLogs :many
+-- Ordered from newest to oldest, by id within a created_at, starting after the
+-- entry with after_created_at and after_id, or at the newest entry for a NULL
+-- after_created_at, and stopping at limit entries. from is inclusive and to exclusive. The
+-- environment name and flag key filters are LIKE patterns, as given, kept by
+-- entries made under a name or key they match, as the current one or the one a
+-- rename replaced, whichever environment or flag had it. Both environment
+-- filters keep a flag's own actions too, since they belong to no environment
+-- and affect them all. A NULL actor, environment, environment name, flag, key,
+-- from or to leaves that filter out.
+SELECT * FROM audit_logs
+WHERE
+    (
+        sqlc.narg('actor_id')::uuid IS NULL
+        OR sqlc.narg('actor_id')::uuid = actor_id
+    )
+    AND
+    (
+        sqlc.narg('environment_id')::uuid IS NULL
+        OR sqlc.narg('environment_id')::uuid = environment_id
+        OR environment_id IS NULL
+    )
+    AND
+    (
+        sqlc.narg('environment_name')::varchar IS NULL
+        OR environment_name LIKE sqlc.narg('environment_name')::varchar
+        OR environment_old_name LIKE sqlc.narg('environment_name')::varchar
+        OR environment_id IS NULL
+    )
+    AND
+    (
+        sqlc.narg('flag_id')::uuid IS NULL
+        OR sqlc.narg('flag_id')::uuid = flag_id
+    )
+    AND
+    (
+        sqlc.narg('flag_key')::varchar IS NULL
+        OR flag_key LIKE sqlc.narg('flag_key')::varchar
+        OR flag_old_key LIKE sqlc.narg('flag_key')::varchar
+    )
+    AND
+    (
+        sqlc.narg('from')::timestamptz IS NULL
+        OR created_at >= sqlc.narg('from')::timestamptz
+    )
+    AND
+    (
+        sqlc.narg('to')::timestamptz IS NULL
+        OR created_at < sqlc.narg('to')::timestamptz
+    )
+    AND
+    (
+        sqlc.narg('after_created_at')::timestamptz IS NULL
+        OR (created_at, id)
+        < (sqlc.narg('after_created_at')::timestamptz, sqlc.narg('after_id')::uuid)
+    )
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg('limit');
