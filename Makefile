@@ -12,8 +12,9 @@ proto-lint:
 # is run on its own.
 GO_MODULES := api evaluator gen/go sdk
 
+# -p 1 keeps packages that share the test database from racing on ResetDB.
 go-test:
-	for m in $(GO_MODULES); do (cd $$m && go test ./...) || exit 1; done
+	for m in $(GO_MODULES); do (cd $$m && go test -p 1 ./...) || exit 1; done
 
 sqlc:
 	sqlc generate .
