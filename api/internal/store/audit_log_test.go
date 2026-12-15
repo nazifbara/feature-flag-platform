@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"connectrpc.com/connect/v2"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/lib/pq"
@@ -1354,6 +1355,414 @@ func TestListAuditLogsEnvironmentNameFilter(t *testing.T) {
 			got := listAllAuditLogs(t, store, test.params, 2)
 			if diff := cmp.Diff(newestFirst(test.want), got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("listed ids mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// insertPagedEntries stores n flag-created entries for the store's paging
+// tests, an hour apart, except that the ten around the end of the first page
+// share a time, as the entries one write logs do. It gives their ids newest
+// first, the order ListAuditLogs lists them in.
+func insertPagedEntries(t *testing.T, store *Store, n int) []uuid.UUID {
+	t.Helper()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var entries []listedEntry
+	for i := range n {
+		// Listed newest first, the entry at i from the end is at position i.
+		pos := n - 1 - i
+		at := base.Add(time.Duration(i) * time.Hour)
+		if pos >= MaxAuditLogsPerPage-5 && pos < MaxAuditLogsPerPage+5 {
+			at = base.Add(time.Duration(n-MaxAuditLogsPerPage) * time.Hour)
+		}
+		flagID := uuid.New()
+		e := listedEntry{id: uuid.New(), actorID: uuid.New(), flagID: &flagID,
+			flagKey: fmt.Sprintf("flag-%d", i), action: "flag-created", createdAt: at}
+		insertListedEntry(t, store, e)
+		entries = append(entries, e)
+	}
+	return newestFirst(entries)
+}
+
+// idsOf gives the ids of logs, in order.
+func idsOf(logs []database.AuditLog) []uuid.UUID {
+	ids := make([]uuid.UUID, len(logs))
+	for i, l := range logs {
+		ids[i] = l.ID
+	}
+	return ids
+}
+
+// Admins read the audit log a page at a time, newest first: each page holds at
+// most MaxAuditLogsPerPage entries, its cursor leads to the next, and the last
+// page has none, so following the cursors lists every entry once, entries one
+// write logs at one time included.
+func TestListAuditLogsStorePages(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	t.Run("empty log gives no entries and no cursor", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		got, next, err := store.ListAuditLogs(ctx, nil, ListAuditLogsFilter{})
+		if err != nil {
+			t.Fatalf("ListAuditLogs(): %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("ListAuditLogs() returned %d entries, want 0", len(got))
+		}
+		if next != nil {
+			t.Fatalf("ListAuditLogs() next cursor = %+v, want nil", *next)
+		}
+	})
+
+	t.Run("zero or incomplete cursor starts at the newest", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		want := insertPagedEntries(t, store, 3)
+		cursors := map[string]*AuditLogsCursor{
+			"zero":          {},
+			"only time set": {AfterCreatedAt: time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)},
+			"only id set":   {AfterID: want[0]},
+		}
+		for name, cursor := range cursors {
+			t.Run(name, func(t *testing.T) {
+				got, next, err := store.ListAuditLogs(ctx, cursor, ListAuditLogsFilter{})
+				if err != nil {
+					t.Fatalf("ListAuditLogs(): %v", err)
+				}
+				if diff := cmp.Diff(want, idsOf(got)); diff != "" {
+					t.Fatalf("ListAuditLogs() ids mismatch (-want +got):\n%s", diff)
+				}
+				if next != nil {
+					t.Fatalf("ListAuditLogs() next cursor = %+v, want nil", *next)
+				}
+			})
+		}
+	})
+
+	t.Run("a full page is the last when nothing follows it", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		want := insertPagedEntries(t, store, MaxAuditLogsPerPage)
+		got, next, err := store.ListAuditLogs(ctx, nil, ListAuditLogsFilter{})
+		if err != nil {
+			t.Fatalf("ListAuditLogs(): %v", err)
+		}
+		if diff := cmp.Diff(want, idsOf(got)); diff != "" {
+			t.Fatalf("ListAuditLogs() ids mismatch (-want +got):\n%s", diff)
+		}
+		if next != nil {
+			t.Fatalf("ListAuditLogs() next cursor = %+v, want nil", *next)
+		}
+	})
+
+	t.Run("one entry past a page gives a second page", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		want := insertPagedEntries(t, store, MaxAuditLogsPerPage+1)
+		first, next, err := store.ListAuditLogs(ctx, nil, ListAuditLogsFilter{})
+		if err != nil {
+			t.Fatalf("ListAuditLogs(): %v", err)
+		}
+		if diff := cmp.Diff(want[:MaxAuditLogsPerPage], idsOf(first)); diff != "" {
+			t.Fatalf("first page ids mismatch (-want +got):\n%s", diff)
+		}
+		if next == nil {
+			t.Fatal("first page next cursor = nil, want one")
+		}
+		second, next, err := store.ListAuditLogs(ctx, next, ListAuditLogsFilter{})
+		if err != nil {
+			t.Fatalf("ListAuditLogs(): %v", err)
+		}
+		if diff := cmp.Diff(want[MaxAuditLogsPerPage:], idsOf(second)); diff != "" {
+			t.Fatalf("second page ids mismatch (-want +got):\n%s", diff)
+		}
+		if next != nil {
+			t.Fatalf("second page next cursor = %+v, want nil", *next)
+		}
+	})
+
+	// The entries sharing a time straddle the end of the first page, so a
+	// cursor that doesn't tell them apart skips or repeats some.
+	t.Run("following cursors lists every entry once", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		want := insertPagedEntries(t, store, 2*MaxAuditLogsPerPage+7)
+		var got []uuid.UUID
+		var cursor *AuditLogsCursor
+		for pages := 1; ; pages++ {
+			if pages > 4 {
+				t.Fatalf("still paging after %d pages, want 3", pages-1)
+			}
+			page, next, err := store.ListAuditLogs(ctx, cursor, ListAuditLogsFilter{})
+			if err != nil {
+				t.Fatalf("ListAuditLogs() page %d: %v", pages, err)
+			}
+			if len(page) > MaxAuditLogsPerPage {
+				t.Fatalf("page %d has %d entries, want at most %d", pages, len(page), MaxAuditLogsPerPage)
+			}
+			got = append(got, idsOf(page)...)
+			if next == nil {
+				break
+			}
+			cursor = next
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("listed ids mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	// The filters reach the query, page after page.
+	t.Run("filters apply to every page", func(t *testing.T) {
+		testutil.ResetDB(t, store.db)
+		insertPagedEntries(t, store, 2*MaxAuditLogsPerPage)
+		actor := uuid.New()
+		var want []listedEntry
+		for i := range MaxAuditLogsPerPage + 3 {
+			flagID := uuid.New()
+			e := listedEntry{id: uuid.New(), actorID: actor, flagID: &flagID, flagKey: fmt.Sprintf("mine-%d", i),
+				action: "flag-created", createdAt: time.Date(2026, 2, 1, i, 0, 0, 0, time.UTC)}
+			insertListedEntry(t, store, e)
+			want = append(want, e)
+		}
+		filter := ListAuditLogsFilter{ActorID: &actor}
+		first, next, err := store.ListAuditLogs(ctx, nil, filter)
+		if err != nil {
+			t.Fatalf("ListAuditLogs(): %v", err)
+		}
+		if next == nil {
+			t.Fatal("first page next cursor = nil, want one")
+		}
+		second, next, err := store.ListAuditLogs(ctx, next, filter)
+		if err != nil {
+			t.Fatalf("ListAuditLogs(): %v", err)
+		}
+		if diff := cmp.Diff(newestFirst(want), append(idsOf(first), idsOf(second)...)); diff != "" {
+			t.Errorf("listed ids mismatch (-want +got):\n%s", diff)
+		}
+		if next != nil {
+			t.Errorf("second page next cursor = %+v, want nil", *next)
+		}
+	})
+}
+
+// A failed listing reports why as the store's message, with no entries and no
+// cursor.
+func TestListAuditLogsReportsErrors(t *testing.T) {
+	store := newTestStore(t)
+	testutil.ResetDB(t, store.db)
+	insertPagedEntries(t, store, 1)
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+
+	tests := map[string]struct {
+		ctx  context.Context
+		want *connect.Error
+	}{
+		"canceled context": {canceled, connect.NewError(connect.CodeCanceled, "can't list the logs")},
+		"expired deadline": {expired, connect.NewError(connect.CodeDeadlineExceeded, "can't list the logs")},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, next, err := store.ListAuditLogs(test.ctx, nil, ListAuditLogsFilter{})
+			wantConnectErr(t, err, test.want)
+			if got != nil || next != nil {
+				t.Errorf("ListAuditLogs() = %v, %v on error, want nil, nil", got, next)
+			}
+		})
+	}
+}
+
+// Every field of ListAuditLogsFilter narrows the listing instead of being
+// silently dropped on its way to the query.
+func TestListAuditLogsStoreFilters(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	testutil.ResetDB(t, store.db)
+
+	actorA, actorB := uuid.New(), uuid.New()
+	envA, envB := uuid.New(), uuid.New()
+	flagA, flagB := uuid.New(), uuid.New()
+	t1 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	e1 := listedEntry{
+		id: uuid.New(), actorID: actorA,
+		envID: &envA, envName: "prod",
+		flagID: &flagA, flagKey: "checkout",
+		action: "setting-created", createdAt: t1,
+	}
+	e2 := listedEntry{
+		id: uuid.New(), actorID: actorB,
+		envID: &envB, envName: "staging",
+		flagID: &flagB, flagKey: "search",
+		action: "setting-created", createdAt: t2,
+	}
+	e3 := listedEntry{
+		id: uuid.New(), actorID: actorB,
+		envID: &envB, envName: "staging",
+		flagID: &flagB, flagKey: "search",
+		action: "setting-created", createdAt: t3,
+	}
+	for _, e := range []listedEntry{e1, e2, e3} {
+		insertListedEntry(t, store, e)
+	}
+
+	envName := "prod"
+	flagKey := "checkout"
+
+	tests := map[string]struct {
+		filter ListAuditLogsFilter
+		want   []uuid.UUID
+	}{
+		"actor": {
+			filter: ListAuditLogsFilter{ActorID: &actorA},
+			want:   []uuid.UUID{e1.id},
+		},
+		"environment id": {
+			filter: ListAuditLogsFilter{EnvironmentID: &envA},
+			want:   []uuid.UUID{e1.id},
+		},
+		"environment name": {
+			filter: ListAuditLogsFilter{EnvironmentName: &envName},
+			want:   []uuid.UUID{e1.id},
+		},
+		"flag id": {
+			filter: ListAuditLogsFilter{FlagID: &flagA},
+			want:   []uuid.UUID{e1.id},
+		},
+		"flag key": {
+			filter: ListAuditLogsFilter{FlagKey: &flagKey},
+			want:   []uuid.UUID{e1.id},
+		},
+		"from": {
+			filter: ListAuditLogsFilter{From: &t2},
+			want:   []uuid.UUID{e3.id, e2.id},
+		},
+		"to": {
+			filter: ListAuditLogsFilter{To: &t2},
+			want:   []uuid.UUID{e1.id},
+		},
+		"from and to": {
+			filter: ListAuditLogsFilter{
+				From: &t2,
+				To:   &t3,
+			},
+			want: []uuid.UUID{e2.id},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, next, err := store.ListAuditLogs(ctx, nil, test.filter)
+			if err != nil {
+				t.Fatalf("ListAuditLogs(): %v", err)
+			}
+			if diff := cmp.Diff(test.want, idsOf(got)); diff != "" {
+				t.Errorf("ListAuditLogs() ids mismatch (-want +got):\n%s", diff)
+			}
+			if next != nil {
+				t.Errorf("ListAuditLogs() next cursor = %+v, want nil", *next)
+			}
+		})
+	}
+}
+
+// Environment name and flag key filters match substrings case-insensitively
+// and treat LIKE metacharacters (%, _, \) as literal characters.
+func TestListAuditLogsStorePatternFilters(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	testutil.ResetDB(t, store.db)
+
+	actor := uuid.New()
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	entry := func(i int, envName, flagKey string) listedEntry {
+		envID, flagID := uuid.New(), uuid.New()
+		e := listedEntry{
+			id: uuid.New(), actorID: actor,
+			envID: &envID, envName: envName,
+			flagID: &flagID, flagKey: flagKey,
+			action: "setting-created", createdAt: base.Add(time.Duration(i) * time.Hour),
+		}
+		insertListedEntry(t, store, e)
+		return e
+	}
+
+	eProd := entry(1, "us-prod-1", "checkout-v2")
+	eUnderscore := entry(2, "us_east", "flag-a")
+	eNoUnderscore := entry(3, "useast", "flag-b")
+	eOtherChar := entry(4, "usxeast", "flag-c")
+	ePercent := entry(5, "50%off", "flag-d")
+	eNoPercent := entry(6, "50xoff", "flag-e")
+	eBackslash := entry(7, `a\b`, "flag-f")
+	eNoBackslash := entry(8, "ab", "flag-g")
+	// An environment-only entry has no flag_key, so a blank flag key filter
+	// that sends "%%" instead of NULL drops it.
+	envOnlyID := uuid.New()
+	eEnvOnly := listedEntry{
+		id: uuid.New(), actorID: actor,
+		envID: &envOnlyID, envName: "dev",
+		action: "environment-created", createdAt: base.Add(9 * time.Hour),
+	}
+	insertListedEntry(t, store, eEnvOnly)
+
+	allEntries := []listedEntry{
+		eProd, eUnderscore, eNoUnderscore, eOtherChar,
+		ePercent, eNoPercent, eBackslash, eNoBackslash, eEnvOnly,
+	}
+
+	strPtr := func(s string) *string { return &s }
+
+	tests := map[string]struct {
+		filter ListAuditLogsFilter
+		want   []uuid.UUID
+	}{
+		"env name substring and case-insensitive": {
+			filter: ListAuditLogsFilter{EnvironmentName: strPtr("  PROD ")},
+			want:   []uuid.UUID{eProd.id},
+		},
+		"flag key substring and case-insensitive": {
+			filter: ListAuditLogsFilter{FlagKey: strPtr("  ChEcKoUt ")},
+			want:   []uuid.UUID{eProd.id},
+		},
+		"literal underscore in env name": {
+			filter: ListAuditLogsFilter{EnvironmentName: strPtr("us_east")},
+			want:   []uuid.UUID{eUnderscore.id},
+		},
+		"literal percent in env name": {
+			filter: ListAuditLogsFilter{EnvironmentName: strPtr("50%")},
+			want:   []uuid.UUID{ePercent.id},
+		},
+		"literal backslash in env name": {
+			filter: ListAuditLogsFilter{EnvironmentName: strPtr(`a\b`)},
+			want:   []uuid.UUID{eBackslash.id},
+		},
+		"non-key characters in flag key return no matches": {
+			filter: ListAuditLogsFilter{FlagKey: strPtr("flag_a")},
+			want:   []uuid.UUID{},
+		},
+		"blank env name acts as no filter": {
+			filter: ListAuditLogsFilter{EnvironmentName: strPtr("   ")},
+			want:   newestFirst(allEntries),
+		},
+		"blank flag key acts as no filter": {
+			filter: ListAuditLogsFilter{FlagKey: strPtr("   ")},
+			want:   newestFirst(allEntries),
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, next, err := store.ListAuditLogs(ctx, nil, test.filter)
+			if err != nil {
+				t.Fatalf("ListAuditLogs(): %v", err)
+			}
+			if diff := cmp.Diff(test.want, idsOf(got)); diff != "" {
+				t.Errorf("ListAuditLogs() ids mismatch (-want +got):\n%s", diff)
+			}
+			if next != nil {
+				t.Errorf("ListAuditLogs() next cursor = %+v, want nil", *next)
 			}
 		})
 	}
