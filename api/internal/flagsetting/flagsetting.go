@@ -133,6 +133,13 @@ func fromAny[T any](values []any) ([]T, error) {
 	return out, nil
 }
 
+// ClausesFromJSON turns the JSON list of store.StoredClause kept in the
+// database back into the API's clauses, in the same order. Errors mean corrupt
+// stored data and are for the caller to report as Internal without their text.
+func ClausesFromJSON(raw json.RawMessage) ([]*flagsettingv1.Clause, error) {
+	return clausesFromJSON(raw)
+}
+
 // clausesFromJSON turns the JSON list of store.StoredClause the rules.clauses
 // column keeps back into the API's clauses, in the same order, with each kind
 // giving which values are set. The store only saves clauses it can parse, so
