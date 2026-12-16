@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/nazifbara/feature-flag-platform/api/internal/auditservice"
 	"github.com/nazifbara/feature-flag-platform/api/internal/authservice"
 	"github.com/nazifbara/feature-flag-platform/api/internal/envservice"
 	"github.com/nazifbara/feature-flag-platform/api/internal/flagservice"
@@ -16,6 +17,7 @@ import (
 	"github.com/nazifbara/feature-flag-platform/api/internal/interceptor"
 	"github.com/nazifbara/feature-flag-platform/api/internal/pingservice"
 	"github.com/nazifbara/feature-flag-platform/api/internal/store"
+	"github.com/nazifbara/feature-flag-platform/gen/go/ffp/audit/v1/auditv1connect"
 	"github.com/nazifbara/feature-flag-platform/gen/go/ffp/auth/v1/authv1connect"
 	"github.com/nazifbara/feature-flag-platform/gen/go/ffp/environment/v1/environmentv1connect"
 	"github.com/nazifbara/feature-flag-platform/gen/go/ffp/flag/v1/flagv1connect"
@@ -62,6 +64,11 @@ func newServer(port int, store *store.Store, logger *slog.Logger, cancel context
 		interceptor.NewRequestIDInterceptor(),
 		interceptor.NewLoggingInterceptor(logger),
 		validate.NewServerInterceptor(),
+	)
+
+	auditv1connect.RegisterAuditServiceHandler(
+		connectServer,
+		auditservice.New(store),
 	)
 	authv1connect.RegisterAuthServiceHandler(
 		connectServer,
