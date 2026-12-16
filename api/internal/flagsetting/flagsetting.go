@@ -133,19 +133,12 @@ func fromAny[T any](values []any) ([]T, error) {
 	return out, nil
 }
 
-// ClausesFromJSON turns the JSON list of store.StoredClause kept in the
-// database back into the API's clauses, in the same order. Errors mean corrupt
-// stored data and are for the caller to report as Internal without their text.
-func ClausesFromJSON(raw json.RawMessage) ([]*flagsettingv1.Clause, error) {
-	return clausesFromJSON(raw)
-}
-
-// clausesFromJSON turns the JSON list of store.StoredClause the rules.clauses
+// ClausesFromJSON turns the JSON list of store.StoredClause the rules.clauses
 // column keeps back into the API's clauses, in the same order, with each kind
 // giving which values are set. The store only saves clauses it can parse, so
 // an error here means the stored data is corrupt: errors are plain, for the
 // caller to report as Internal without their text.
-func clausesFromJSON(raw json.RawMessage) ([]*flagsettingv1.Clause, error) {
+func ClausesFromJSON(raw json.RawMessage) ([]*flagsettingv1.Clause, error) {
 	var stored []store.StoredClause
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		return nil, fmt.Errorf("invalid clauses: %w", err)
@@ -189,10 +182,10 @@ func clausesFromJSON(raw json.RawMessage) ([]*flagsettingv1.Clause, error) {
 }
 
 // ruleToProto converts a stored rule into the API's Rule, with its clauses read
-// by clausesFromJSON. Errors come from there, so they mean corrupt stored data
+// by ClausesFromJSON. Errors come from there, so they mean corrupt stored data
 // and are for the caller to report as Internal without their text.
 func ruleToProto(storedRule database.Rule) (*flagsettingv1.Rule, error) {
-	clauses, err := clausesFromJSON(storedRule.Clauses)
+	clauses, err := ClausesFromJSON(storedRule.Clauses)
 	if err != nil {
 		return nil, fmt.Errorf("rule %s: %w", storedRule.ID, err)
 	}
