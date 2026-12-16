@@ -1,0 +1,178 @@
+syntax = "proto3";
+
+package ffp.audit.v1;
+
+import "buf/validate/validate.proto";
+import "ffp/flagsetting/v1/flagsetting.proto";
+import "google/protobuf/timestamp.proto";
+
+service AuditService {
+  rpc List(ListRequest) returns (ListResponse) {}
+}
+
+// ActorType identifies what kind of actor made an audited change.
+enum ActorType {
+  ACTOR_TYPE_UNSPECIFIED = 0;
+  ACTOR_TYPE_USER = 1;
+}
+
+// AuditLog records a single change made to an environment, flag, setting, or
+// rule, with the exact fields that action carries in its action oneof.
+message AuditLog {
+  string id = 1;
+  ActorType actor_type = 2;
+  string actor_id = 3;
+  string request_id = 4;
+  google.protobuf.Timestamp created_at = 5;
+
+  oneof action {
+    EnvironmentCreated environment_created = 6;
+    EnvironmentRenamed environment_renamed = 7;
+    EnvironmentDeleted environment_deleted = 8;
+    FlagCreated flag_created = 9;
+    FlagUpdated flag_updated = 10;
+    FlagDeleted flag_deleted = 11;
+    FlagArchived flag_archived = 12;
+    FlagUnarchived flag_unarchived = 13;
+    SettingCreated setting_created = 14;
+    SettingUpdated setting_updated = 15;
+    RuleCreated rule_created = 16;
+    RuleUpdated rule_updated = 17;
+    RuleDeleted rule_deleted = 18;
+    RulePositionChanged rule_position_changed = 19;
+  }
+}
+
+message EnvironmentCreated {
+  string environment_id = 1;
+  string name = 2;
+}
+
+message EnvironmentRenamed {
+  string environment_id = 1;
+  string old_name = 2;
+  string new_name = 3;
+}
+
+message EnvironmentDeleted {
+  string environment_id = 1;
+  string name = 2;
+}
+
+message FlagCreated {
+  string flag_id = 1;
+  string key = 2;
+}
+
+message FlagUpdated {
+  string flag_id = 1;
+  string old_key = 2;
+  string new_key = 3;
+}
+
+message FlagDeleted {
+  string flag_id = 1;
+  string key = 2;
+}
+
+message FlagArchived {
+  string flag_id = 1;
+  string key = 2;
+}
+
+message FlagUnarchived {
+  string flag_id = 1;
+  string key = 2;
+}
+
+message SettingCreated {
+  string environment_id = 1;
+  string environment_name = 2;
+  string flag_id = 3;
+  string flag_key = 4;
+  bool enabled = 5;
+  float fallthrough = 6;
+}
+
+message SettingUpdated {
+  string environment_id = 1;
+  string environment_name = 2;
+  string flag_id = 3;
+  string flag_key = 4;
+  bool old_enabled = 5;
+  bool new_enabled = 6;
+  float old_fallthrough = 7;
+  float new_fallthrough = 8;
+}
+
+message RuleCreated {
+  string environment_id = 1;
+  string environment_name = 2;
+  string flag_id = 3;
+  string flag_key = 4;
+  string rule_id = 5;
+  string name = 6;
+  float serve = 7;
+  repeated ffp.flagsetting.v1.Clause clauses = 8;
+  int32 position = 9;
+}
+
+message RuleUpdated {
+  string environment_id = 1;
+  string environment_name = 2;
+  string flag_id = 3;
+  string flag_key = 4;
+  string rule_id = 5;
+  string old_name = 6;
+  string new_name = 7;
+  float old_serve = 8;
+  float new_serve = 9;
+  repeated ffp.flagsetting.v1.Clause old_clauses = 10;
+  repeated ffp.flagsetting.v1.Clause new_clauses = 11;
+}
+
+message RuleDeleted {
+  string environment_id = 1;
+  string environment_name = 2;
+  string flag_id = 3;
+  string flag_key = 4;
+  string rule_id = 5;
+  string name = 6;
+  float serve = 7;
+  repeated ffp.flagsetting.v1.Clause clauses = 8;
+  int32 position = 9;
+}
+
+message RulePositionChanged {
+  string environment_id = 1;
+  string environment_name = 2;
+  string flag_id = 3;
+  string flag_key = 4;
+  string rule_id = 5;
+  int32 old_position = 6;
+  int32 new_position = 7;
+}
+
+// ListRequest filters and pages through audit log entries newest first.
+// from is inclusive and to is exclusive.
+message ListRequest {
+  option (buf.validate.message).cel = {
+    id: "list_request.from_before_to"
+    message: "from must be before to"
+    expression: "!has(this.from) || !has(this.to) || this.from < this.to"
+  };
+
+  optional string page_token = 1 [(buf.validate.field).string.min_len = 1];
+  optional string actor_id = 2 [(buf.validate.field).string.uuid = true];
+  optional string environment_id = 3 [(buf.validate.field).string.uuid = true];
+  optional string environment_name = 4;
+  optional string flag_id = 5 [(buf.validate.field).string.uuid = true];
+  optional string flag_key = 6;
+  google.protobuf.Timestamp from = 7;
+  google.protobuf.Timestamp to = 8;
+}
+
+message ListResponse {
+  repeated AuditLog logs = 1;
+  optional string next_page_token = 2;
+}
