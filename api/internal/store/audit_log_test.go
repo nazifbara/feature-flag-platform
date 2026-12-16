@@ -1767,3 +1767,46 @@ func TestListAuditLogsStorePatternFilters(t *testing.T) {
 		})
 	}
 }
+
+// The audit log is append-only: UPDATE and DELETE are rejected by the database
+// trigger—even when no rows match—while the stored entry stays intact.
+func TestAuditLogsAppendOnly(t *testing.T) {
+	store := newTestStore(t)
+	testutil.ResetDB(t, store.db)
+
+	flagID := uuid.New()
+	entry := listedEntry{
+		id: uuid.New(), actorID: uuid.New(),
+		flagID: &flagID, flagKey: "checkout",
+		action: "flag-created", createdAt: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+	}
+	insertListedEntry(t, store, entry)
+
+	tests := map[string]string{
+		"update existing row":    `UPDATE audit_logs SET flag_key = 'tampered' WHERE id = $1`,
+		"delete existing row":    `DELETE FROM audit_logs WHERE id = $1`,
+		"update matching 0 rows": `UPDATE audit_logs SET flag_key = 'tampered' WHERE id <> $1 AND false`,
+		"delete matching 0 rows": `DELETE FROM audit_logs WHERE id <> $1 AND false`,
+	}
+
+	for name, query := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := store.db.Exec(query, entry.id)
+			var pqErr *pq.Error
+			if !errors.As(err, &pqErr) {
+				t.Fatalf("Exec() error = %v, want *pq.Error", err)
+			}
+			if pqErr.Code != "23001" {
+				t.Errorf("Exec() SQLSTATE = %q (%s), want 23001 (restrict_violation)", pqErr.Code, pqErr.Message)
+			}
+		})
+	}
+
+	got, _, err := store.ListAuditLogs(context.Background(), nil, ListAuditLogsFilter{})
+	if err != nil {
+		t.Fatalf("ListAuditLogs(): %v", err)
+	}
+	if len(got) != 1 || got[0].ID != entry.id || got[0].FlagKey.String != "checkout" {
+		t.Fatalf("audit_logs after blocked mutations = %+v, want intact entry %s", got, entry.id)
+	}
+}
