@@ -1009,12 +1009,12 @@ func TestClausesFromJSON(t *testing.T) {
 			if err != nil {
 				t.Fatalf("clausesToJSON(): %v", err)
 			}
-			got, err := clausesFromJSON(raw)
+			got, err := ClausesFromJSON(raw)
 			if err != nil {
-				t.Fatalf("clausesFromJSON(%s): %v", raw, err)
+				t.Fatalf("ClausesFromJSON(%s): %v", raw, err)
 			}
 			if len(got) != len(want) {
-				t.Fatalf("clausesFromJSON(%s) = %d clauses, want %d", raw, len(got), len(want))
+				t.Fatalf("ClausesFromJSON(%s) = %d clauses, want %d", raw, len(got), len(want))
 			}
 			for i := range want {
 				if !proto.Equal(got[i], want[i]) {
@@ -1027,9 +1027,9 @@ func TestClausesFromJSON(t *testing.T) {
 	// Each stored operator name comes back as its API operator.
 	t.Run("maps every stored operator", func(t *testing.T) {
 		for op, name := range storedOperators {
-			got, err := clausesFromJSON(json.RawMessage(fmt.Sprintf(`[{"attribute": "a", "operator": %q, "kind": "string", "values": ["x"]}]`, name)))
+			got, err := ClausesFromJSON(json.RawMessage(fmt.Sprintf(`[{"attribute": "a", "operator": %q, "kind": "string", "values": ["x"]}]`, name)))
 			if err != nil {
-				t.Errorf("clausesFromJSON() with %q: %v", name, err)
+				t.Errorf("ClausesFromJSON() with %q: %v", name, err)
 				continue
 			}
 			if got[0].GetOperator() != op {
@@ -1041,13 +1041,13 @@ func TestClausesFromJSON(t *testing.T) {
 	// The column is jsonb, which doesn't keep spacing or key order, and
 	// integers have no decimal point.
 	t.Run("reads the column's own formatting", func(t *testing.T) {
-		got, err := clausesFromJSON(json.RawMessage(`[{"kind":"number","values":[18,21],"operator":"il","attribute":"age"}]`))
+		got, err := ClausesFromJSON(json.RawMessage(`[{"kind":"number","values":[18,21],"operator":"il","attribute":"age"}]`))
 		if err != nil {
-			t.Fatalf("clausesFromJSON(): %v", err)
+			t.Fatalf("ClausesFromJSON(): %v", err)
 		}
 		want := numberClause("age", flagsettingv1.Operator_OPERATOR_IL, 18, 21)
 		if len(got) != 1 || !proto.Equal(got[0], want) {
-			t.Fatalf("clausesFromJSON() = %v, want [%v]", got, want)
+			t.Fatalf("ClausesFromJSON() = %v, want [%v]", got, want)
 		}
 	})
 
@@ -1104,15 +1104,15 @@ func TestClausesFromJSON(t *testing.T) {
 	}
 	for name, tc := range corrupt {
 		t.Run("rejects "+name, func(t *testing.T) {
-			got, err := clausesFromJSON(json.RawMessage(tc.raw))
+			got, err := ClausesFromJSON(json.RawMessage(tc.raw))
 			if err == nil {
-				t.Fatalf("clausesFromJSON() = %v, want an error", got)
+				t.Fatalf("ClausesFromJSON() = %v, want an error", got)
 			}
 			if err.Error() != tc.message {
 				t.Errorf("error = %q, want %q", err, tc.message)
 			}
 			if got != nil {
-				t.Errorf("clausesFromJSON() = %v on error, want nil", got)
+				t.Errorf("ClausesFromJSON() = %v on error, want nil", got)
 			}
 		})
 	}
@@ -1141,12 +1141,12 @@ func TestClausesFromJSONReadsStoredRules(t *testing.T) {
 	if err := db.QueryRow("SELECT clauses FROM rules WHERE id = $1", rule.ID).Scan(&stored); err != nil {
 		t.Fatalf("reading the rule's clauses: %v", err)
 	}
-	got, err := clausesFromJSON(stored)
+	got, err := ClausesFromJSON(stored)
 	if err != nil {
-		t.Fatalf("clausesFromJSON(%s): %v", stored, err)
+		t.Fatalf("ClausesFromJSON(%s): %v", stored, err)
 	}
 	if len(got) != len(want) {
-		t.Fatalf("clausesFromJSON(%s) = %d clauses, want %d", stored, len(got), len(want))
+		t.Fatalf("ClausesFromJSON(%s) = %d clauses, want %d", stored, len(got), len(want))
 	}
 	for i := range want {
 		if !proto.Equal(got[i], want[i]) {
@@ -1231,9 +1231,9 @@ func TestRuleToProto(t *testing.T) {
 		} {
 			rule := stored
 			rule.Clauses = json.RawMessage(clauses)
-			_, wantErr := clausesFromJSON(rule.Clauses)
+			_, wantErr := ClausesFromJSON(rule.Clauses)
 			if wantErr == nil {
-				t.Fatalf("clausesFromJSON(%s) took corrupt clauses", clauses)
+				t.Fatalf("ClausesFromJSON(%s) took corrupt clauses", clauses)
 			}
 			got, err := ruleToProto(rule)
 			if err == nil {
@@ -1383,9 +1383,9 @@ func TestCreateRule(t *testing.T) {
 			float64(stored.serve) != got.Serve || !stored.created.Equal(created) || !stored.updated.Equal(updated) {
 			t.Errorf("stored rule = %+v, want the response's %v", stored, got)
 		}
-		storedClauses, err := clausesFromJSON(stored.clauses)
+		storedClauses, err := ClausesFromJSON(stored.clauses)
 		if err != nil {
-			t.Fatalf("clausesFromJSON(%s): %v", stored.clauses, err)
+			t.Fatalf("ClausesFromJSON(%s): %v", stored.clauses, err)
 		}
 		for i := range clauses {
 			if !proto.Equal(storedClauses[i], clauses[i]) {
@@ -1735,9 +1735,9 @@ func TestUpdateRule(t *testing.T) {
 		if stored.name != got.Name || float64(stored.serve) != got.Serve || stored.position != got.Position || !stored.updated.Equal(got.UpdatedAt.AsTime()) {
 			t.Errorf("stored rule = %+v, want the response's %v", stored, got)
 		}
-		storedClauses, err := clausesFromJSON(stored.clauses)
+		storedClauses, err := ClausesFromJSON(stored.clauses)
 		if err != nil {
-			t.Fatalf("clausesFromJSON(%s): %v", stored.clauses, err)
+			t.Fatalf("ClausesFromJSON(%s): %v", stored.clauses, err)
 		}
 		wantClauses(t, storedClauses, newClauses)
 	})
