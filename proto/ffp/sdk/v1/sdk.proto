@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+package ffp.sdk.v1;
+
+import "buf/validate/validate.proto";
+import "ffp/flagsetting/v1/flagsetting.proto";
+
+service SdkService {
+  // Subscribe streams the environment's flag state and subsequent changes to
+  // an SDK client.
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse) {}
+}
+
+// SubscribeRequest asks to stream an environment's flag state starting after
+// since_version, or from a full snapshot when since_version is 0.
+message SubscribeRequest {
+  string environment_id = 1 [(buf.validate.field).string.uuid = true];
+  int64 since_version = 2 [(buf.validate.field).int64.gte = 0];
+}
+
+// Rule is a targeting rule as an SDK evaluates it, ordered by its position in
+// FlagSetting.rules.
+message Rule {
+  string id = 1;
+  float serve = 2;
+  repeated ffp.flagsetting.v1.Clause clauses = 3;
+}
+
+// FlagSetting holds one flag's evaluation state in an environment, including
+// the flag's id and salt for bucketing users and its rules in position order.
+message FlagSetting {
+  string id = 1;
+  string salt = 2;
+  bool enabled = 3;
+  float fallthrough = 4;
+  repeated Rule rules = 5;
+}
+
+message EnvironmentDeleted {}
+
+message FlagCreated {
+  string flag_id = 1;
+  string flag_key = 2;
+  string flag_salt = 3;
+  bool enabled = 4;
+  float fallthrough = 5;
+}
+
+message FlagUpdated {
+  string flag_old_key = 1;
+  string flag_key = 2;
+}
+
+message FlagDeleted {
+  string flag_key = 1;
+}
+
+message FlagArchived {
+  string flag_key = 1;
+}
+
+message FlagUnarchived {
+  string flag_key = 1;
+}
+
+message SettingUpdated {
+  string flag_key = 1;
+  bool enabled = 2;
+  float fallthrough = 3;
+}
+
+message RuleCreated {
+  string id = 1;
+  string flag_key = 2;
+  float serve = 3;
+  repeated ffp.flagsetting.v1.Clause clauses = 4;
+  int32 new_position = 5;
+}
+
+message RuleUpdated {
+  string flag_key = 1;
+  float serve = 2;
+  repeated ffp.flagsetting.v1.Clause clauses = 3;
+  int32 new_position = 4;
+}
+
+message RuleDeleted {
+  string flag_key = 1;
+  int32 new_position = 2;
+}
+
+message RulePositionChanged {
+  string flag_key = 1;
+  int32 old_position = 2;
+  int32 new_position = 3;
+}
+
+// ChangeLog is a single versioned change to an environment's flag state, with
+// the exact fields that action carries in its action oneof.
+message ChangeLog {
+  string id = 1;
+  int64 target_version = 2;
+
+  oneof action {
+    EnvironmentDeleted environment_deleted = 3;
+    FlagCreated flag_created = 4;
+    FlagUpdated flag_updated = 5;
+    FlagDeleted flag_deleted = 6;
+    FlagArchived flag_archived = 7;
+    FlagUnarchived flag_unarchived = 8;
+    SettingUpdated setting_updated = 9;
+    RuleCreated rule_created = 10;
+    RuleUpdated rule_updated = 11;
+    RuleDeleted rule_deleted = 12;
+    RulePositionChanged rule_position_changed = 13;
+  }
+}
+
+// Snapshot is an environment's full flag state at version, keyed by flag key.
+message Snapshot {
+  int64 version = 1;
+  string environment_name = 2;
+  map<string, FlagSetting> data = 3;
+}
+
+// ChangeLogs is an ordered batch of versioned changes to apply in sequence.
+message ChangeLogs {
+  repeated ChangeLog items = 1;
+}
+
+// SubscribeResponse delivers either a full Snapshot or an ordered batch of
+// ChangeLogs to advance the SDK's local state.
+message SubscribeResponse {
+  oneof data {
+    Snapshot snapshot = 3;
+    ChangeLogs change_logs = 4;
+  }
+}
