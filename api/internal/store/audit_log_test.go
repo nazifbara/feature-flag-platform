@@ -256,7 +256,7 @@ func setUpFlagCreation(t *testing.T, store *Store) flagCreation {
 		mustSettingID(t, store, c.flag.ID, c.staging.ID)); err != nil {
 		t.Fatalf("changing the staging setting: %v", err)
 	}
-	if _, err := store.db.Exec("DELETE FROM audit_logs"); err != nil {
+	if _, err := store.db.Exec("TRUNCATE TABLE audit_logs"); err != nil {
 		t.Fatalf("emptying the audit log: %v", err)
 	}
 	return c
@@ -627,7 +627,7 @@ func setUpEnvCreation(t *testing.T, store *Store) envCreation {
 		mustSettingID(t, store, c.newCheckout.ID, c.env.ID)); err != nil {
 		t.Fatalf("changing the new-checkout setting: %v", err)
 	}
-	if _, err := store.db.Exec("DELETE FROM audit_logs"); err != nil {
+	if _, err := store.db.Exec("TRUNCATE TABLE audit_logs"); err != nil {
 		t.Fatalf("emptying the audit log: %v", err)
 	}
 	return c
