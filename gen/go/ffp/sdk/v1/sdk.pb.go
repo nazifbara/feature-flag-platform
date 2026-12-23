@@ -255,11 +255,11 @@ func (*EnvironmentDeleted) Descriptor() ([]byte, []int) {
 
 type FlagCreated struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	FlagId        string                 `protobuf:"bytes,1,opt,name=flag_id,json=flagId,proto3" json:"flag_id,omitempty"`
-	FlagKey       string                 `protobuf:"bytes,2,opt,name=flag_key,json=flagKey,proto3" json:"flag_key,omitempty"`
-	FlagSalt      string                 `protobuf:"bytes,3,opt,name=flag_salt,json=flagSalt,proto3" json:"flag_salt,omitempty"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Key           string                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
+	Salt          string                 `protobuf:"bytes,3,opt,name=salt,proto3" json:"salt,omitempty"`
 	Enabled       bool                   `protobuf:"varint,4,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Fallthrough   float32                `protobuf:"fixed32,5,opt,name=fallthrough,proto3" json:"fallthrough,omitempty"`
+	Fallthrough   float64                `protobuf:"fixed64,5,opt,name=fallthrough,proto3" json:"fallthrough,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -294,23 +294,23 @@ func (*FlagCreated) Descriptor() ([]byte, []int) {
 	return file_ffp_sdk_v1_sdk_proto_rawDescGZIP(), []int{4}
 }
 
-func (x *FlagCreated) GetFlagId() string {
+func (x *FlagCreated) GetId() string {
 	if x != nil {
-		return x.FlagId
+		return x.Id
 	}
 	return ""
 }
 
-func (x *FlagCreated) GetFlagKey() string {
+func (x *FlagCreated) GetKey() string {
 	if x != nil {
-		return x.FlagKey
+		return x.Key
 	}
 	return ""
 }
 
-func (x *FlagCreated) GetFlagSalt() string {
+func (x *FlagCreated) GetSalt() string {
 	if x != nil {
-		return x.FlagSalt
+		return x.Salt
 	}
 	return ""
 }
@@ -322,7 +322,7 @@ func (x *FlagCreated) GetEnabled() bool {
 	return false
 }
 
-func (x *FlagCreated) GetFallthrough() float32 {
+func (x *FlagCreated) GetFallthrough() float64 {
 	if x != nil {
 		return x.Fallthrough
 	}
@@ -331,8 +331,8 @@ func (x *FlagCreated) GetFallthrough() float32 {
 
 type FlagUpdated struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	FlagOldKey    string                 `protobuf:"bytes,1,opt,name=flag_old_key,json=flagOldKey,proto3" json:"flag_old_key,omitempty"`
-	FlagKey       string                 `protobuf:"bytes,2,opt,name=flag_key,json=flagKey,proto3" json:"flag_key,omitempty"`
+	OldKey        string                 `protobuf:"bytes,1,opt,name=old_key,json=oldKey,proto3" json:"old_key,omitempty"`
+	NewKey        string                 `protobuf:"bytes,2,opt,name=new_key,json=newKey,proto3" json:"new_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -367,23 +367,23 @@ func (*FlagUpdated) Descriptor() ([]byte, []int) {
 	return file_ffp_sdk_v1_sdk_proto_rawDescGZIP(), []int{5}
 }
 
-func (x *FlagUpdated) GetFlagOldKey() string {
+func (x *FlagUpdated) GetOldKey() string {
 	if x != nil {
-		return x.FlagOldKey
+		return x.OldKey
 	}
 	return ""
 }
 
-func (x *FlagUpdated) GetFlagKey() string {
+func (x *FlagUpdated) GetNewKey() string {
 	if x != nil {
-		return x.FlagKey
+		return x.NewKey
 	}
 	return ""
 }
 
 type FlagDeleted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	FlagKey       string                 `protobuf:"bytes,1,opt,name=flag_key,json=flagKey,proto3" json:"flag_key,omitempty"`
+	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -418,16 +418,16 @@ func (*FlagDeleted) Descriptor() ([]byte, []int) {
 	return file_ffp_sdk_v1_sdk_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *FlagDeleted) GetFlagKey() string {
+func (x *FlagDeleted) GetKey() string {
 	if x != nil {
-		return x.FlagKey
+		return x.Key
 	}
 	return ""
 }
 
 type FlagArchived struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	FlagKey       string                 `protobuf:"bytes,1,opt,name=flag_key,json=flagKey,proto3" json:"flag_key,omitempty"`
+	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -462,16 +462,16 @@ func (*FlagArchived) Descriptor() ([]byte, []int) {
 	return file_ffp_sdk_v1_sdk_proto_rawDescGZIP(), []int{7}
 }
 
-func (x *FlagArchived) GetFlagKey() string {
+func (x *FlagArchived) GetKey() string {
 	if x != nil {
-		return x.FlagKey
+		return x.Key
 	}
 	return ""
 }
 
 type FlagUnarchived struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	FlagKey       string                 `protobuf:"bytes,1,opt,name=flag_key,json=flagKey,proto3" json:"flag_key,omitempty"`
+	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -506,9 +506,9 @@ func (*FlagUnarchived) Descriptor() ([]byte, []int) {
 	return file_ffp_sdk_v1_sdk_proto_rawDescGZIP(), []int{8}
 }
 
-func (x *FlagUnarchived) GetFlagKey() string {
+func (x *FlagUnarchived) GetKey() string {
 	if x != nil {
-		return x.FlagKey
+		return x.Key
 	}
 	return ""
 }
@@ -1252,11 +1252,11 @@ type isSubscribeResponse_Data interface {
 }
 
 type SubscribeResponse_Snapshot struct {
-	Snapshot *Snapshot `protobuf:"bytes,3,opt,name=snapshot,proto3,oneof"`
+	Snapshot *Snapshot `protobuf:"bytes,1,opt,name=snapshot,proto3,oneof"`
 }
 
 type SubscribeResponse_ChangeLogs struct {
-	ChangeLogs *ChangeLogs `protobuf:"bytes,4,opt,name=change_logs,json=changeLogs,proto3,oneof"`
+	ChangeLogs *ChangeLogs `protobuf:"bytes,2,opt,name=change_logs,json=changeLogs,proto3,oneof"`
 }
 
 func (*SubscribeResponse_Snapshot) isSubscribeResponse_Data() {}
@@ -1282,23 +1282,22 @@ const file_ffp_sdk_v1_sdk_proto_rawDesc = "" +
 	"\aenabled\x18\x03 \x01(\bR\aenabled\x12 \n" +
 	"\vfallthrough\x18\x04 \x01(\x02R\vfallthrough\x12&\n" +
 	"\x05rules\x18\x05 \x03(\v2\x10.ffp.sdk.v1.RuleR\x05rules\"\x14\n" +
-	"\x12EnvironmentDeleted\"\x9a\x01\n" +
-	"\vFlagCreated\x12\x17\n" +
-	"\aflag_id\x18\x01 \x01(\tR\x06flagId\x12\x19\n" +
-	"\bflag_key\x18\x02 \x01(\tR\aflagKey\x12\x1b\n" +
-	"\tflag_salt\x18\x03 \x01(\tR\bflagSalt\x12\x18\n" +
+	"\x12EnvironmentDeleted\"\x7f\n" +
+	"\vFlagCreated\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
+	"\x03key\x18\x02 \x01(\tR\x03key\x12\x12\n" +
+	"\x04salt\x18\x03 \x01(\tR\x04salt\x12\x18\n" +
 	"\aenabled\x18\x04 \x01(\bR\aenabled\x12 \n" +
-	"\vfallthrough\x18\x05 \x01(\x02R\vfallthrough\"J\n" +
-	"\vFlagUpdated\x12 \n" +
-	"\fflag_old_key\x18\x01 \x01(\tR\n" +
-	"flagOldKey\x12\x19\n" +
-	"\bflag_key\x18\x02 \x01(\tR\aflagKey\"(\n" +
-	"\vFlagDeleted\x12\x19\n" +
-	"\bflag_key\x18\x01 \x01(\tR\aflagKey\")\n" +
-	"\fFlagArchived\x12\x19\n" +
-	"\bflag_key\x18\x01 \x01(\tR\aflagKey\"+\n" +
-	"\x0eFlagUnarchived\x12\x19\n" +
-	"\bflag_key\x18\x01 \x01(\tR\aflagKey\"g\n" +
+	"\vfallthrough\x18\x05 \x01(\x01R\vfallthrough\"?\n" +
+	"\vFlagUpdated\x12\x17\n" +
+	"\aold_key\x18\x01 \x01(\tR\x06oldKey\x12\x17\n" +
+	"\anew_key\x18\x02 \x01(\tR\x06newKey\"\x1f\n" +
+	"\vFlagDeleted\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\" \n" +
+	"\fFlagArchived\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\"\"\n" +
+	"\x0eFlagUnarchived\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\"g\n" +
 	"\x0eSettingUpdated\x12\x19\n" +
 	"\bflag_key\x18\x01 \x01(\tR\aflagKey\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12 \n" +
@@ -1348,8 +1347,8 @@ const file_ffp_sdk_v1_sdk_proto_rawDesc = "" +
 	"ChangeLogs\x12+\n" +
 	"\x05items\x18\x01 \x03(\v2\x15.ffp.sdk.v1.ChangeLogR\x05items\"\x8a\x01\n" +
 	"\x11SubscribeResponse\x122\n" +
-	"\bsnapshot\x18\x03 \x01(\v2\x14.ffp.sdk.v1.SnapshotH\x00R\bsnapshot\x129\n" +
-	"\vchange_logs\x18\x04 \x01(\v2\x16.ffp.sdk.v1.ChangeLogsH\x00R\n" +
+	"\bsnapshot\x18\x01 \x01(\v2\x14.ffp.sdk.v1.SnapshotH\x00R\bsnapshot\x129\n" +
+	"\vchange_logs\x18\x02 \x01(\v2\x16.ffp.sdk.v1.ChangeLogsH\x00R\n" +
 	"changeLogsB\x06\n" +
 	"\x04data2Z\n" +
 	"\n" +
