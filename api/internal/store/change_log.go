@@ -8,9 +8,9 @@ import (
 	"github.com/nazifbara/feature-flag-platform/api/internal/database"
 )
 
-// maxChangesBehind is the furthest an SDK can be behind and still catch up from
+// MaxChangesBehind is the furthest an SDK can be behind and still catch up from
 // the change log; further behind, it has to sync from scratch.
-const maxChangesBehind = 40
+const MaxChangesBehind = 40
 
 // ChangeSince gives an environment's change log entries past an SDK's version,
 // oldest first, for it to catch up. An SDK already at the environment's version
@@ -34,7 +34,7 @@ func (s *Store) ChangeSince(ctx context.Context, args database.ChangeSinceParams
 		if env.Version-args.Version < 0 {
 			return connect.NewError(connect.CodeInvalidArgument, "version can't be ahead of the environment's")
 		}
-		if env.Version-args.Version > maxChangesBehind {
+		if env.Version-args.Version > MaxChangesBehind {
 			return connect.NewError(connect.CodeFailedPrecondition, "too old")
 		}
 		c, err := q.ChangeSince(ctx, args)

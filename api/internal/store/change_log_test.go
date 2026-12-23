@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"testing"
 	"time"
 	"uuid"
@@ -93,15 +94,15 @@ func TestChangeSince(t *testing.T) {
 		env := mustCreateEnv(t, store, "production")
 		flag := mustCreateFlag(t, store, "new-checkout")
 		since := mustGetEnv(t, store, env.ID).Version
-		mustChangeSetting(t, store, flag, env, maxChangesBehind)
+		mustChangeSetting(t, store, flag, env, MaxChangesBehind)
 
 		got := mustChangeSince(t, store, env.ID, since)
 		want := queryChangeLogs(t, store, "environment_id = $1 AND target_version > $2", env.ID, since)
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Fatalf("ChangeSince(%d) (-want +got):\n%s", since, diff)
 		}
-		if len(got) != maxChangesBehind {
-			t.Fatalf("ChangeSince(%d) gave %d entries, want %d", since, len(got), maxChangesBehind)
+		if len(got) != MaxChangesBehind {
+			t.Fatalf("ChangeSince(%d) gave %d entries, want %d", since, len(got), MaxChangesBehind)
 		}
 	})
 
@@ -111,7 +112,7 @@ func TestChangeSince(t *testing.T) {
 		env := mustCreateEnv(t, store, "production")
 		flag := mustCreateFlag(t, store, "new-checkout")
 		since := mustGetEnv(t, store, env.ID).Version
-		mustChangeSetting(t, store, flag, env, maxChangesBehind+1)
+		mustChangeSetting(t, store, flag, env, MaxChangesBehind+1)
 
 		got, err := store.ChangeSince(context.Background(), database.ChangeSinceParams{EnvironmentID: env.ID, Version: since})
 		wantConnectErr(t, err, connect.NewError(connect.CodeFailedPrecondition, "too old"))
@@ -321,4 +322,93 @@ func TestChangeLogsTableIdentityFields(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Inserting into change_logs notifies listeners on the change_logs channel
+// with each affected environment_id once the transaction commits, and notifies
+// nobody if the transaction rolls back.
+func TestChangeLogNotify(t *testing.T) {
+	store := newTestStore(t)
+	testutil.ResetDB(t, store.db)
+
+	listener := pq.NewListener(os.Getenv("TEST_DB_URL"), 100*time.Millisecond, time.Second, nil)
+	t.Cleanup(func() { _ = listener.Close() })
+	if err := listener.Listen("change_logs"); err != nil {
+		t.Fatalf("Listen(change_logs): %v", err)
+	}
+
+	nextNotification := func(timeout time.Duration) *pq.Notification {
+		t.Helper()
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		for {
+			select {
+			case n := <-listener.NotificationChannel():
+				if n != nil {
+					return n
+				}
+			case <-timer.C:
+				return nil
+			}
+		}
+	}
+
+	envA := mustCreateEnv(t, store, "production")
+	envB := mustCreateEnv(t, store, "staging")
+
+	t.Run("all-env write notifies every environment", func(t *testing.T) {
+		flag := mustCreateFlag(t, store, "checkout")
+		_ = flag
+
+		got := map[string]bool{}
+		for range 2 {
+			n := nextNotification(2 * time.Second)
+			if n == nil {
+				t.Fatalf("timed out waiting for notifications; got %v", got)
+			}
+			got[n.Extra] = true
+		}
+		want := map[string]bool{envA.ID.String(): true, envB.ID.String(): true}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("notified environments mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("single-env write notifies only that environment", func(t *testing.T) {
+		flags, _, err := store.ListFlags(context.Background(), nil)
+		if err != nil || len(flags) == 0 {
+			t.Fatalf("ListFlags(): %v (len=%d)", err, len(flags))
+		}
+		mustChangeSetting(t, store, flags[0], envA, 1)
+
+		n := nextNotification(2 * time.Second)
+		if n == nil {
+			t.Fatal("timed out waiting for notification")
+		}
+		if n.Extra != envA.ID.String() {
+			t.Errorf("notified environment = %q, want %q", n.Extra, envA.ID)
+		}
+		if extra := nextNotification(150 * time.Millisecond); extra != nil {
+			t.Errorf("unexpected extra notification for %q", extra.Extra)
+		}
+	})
+
+	t.Run("rolled-back write sends no notification", func(t *testing.T) {
+		tx, err := store.db.Begin()
+		if err != nil {
+			t.Fatalf("Begin(): %v", err)
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO change_logs (id, target_version, environment_id, action, created_at)
+			VALUES (gen_random_uuid(), 999, $1, 'environment-deleted', now())`, envA.ID); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("INSERT into change_logs: %v", err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatalf("Rollback(): %v", err)
+		}
+		if n := nextNotification(150 * time.Millisecond); n != nil {
+			t.Errorf("got notification %q after rollback, want none", n.Extra)
+		}
+	})
 }
