@@ -39,28 +39,28 @@ message FlagSetting {
 message EnvironmentDeleted {}
 
 message FlagCreated {
-  string flag_id = 1;
-  string flag_key = 2;
-  string flag_salt = 3;
+  string id = 1;
+  string key = 2;
+  string salt = 3;
   bool enabled = 4;
-  float fallthrough = 5;
+  double fallthrough = 5;
 }
 
 message FlagUpdated {
-  string flag_old_key = 1;
-  string flag_key = 2;
+  string old_key = 1;
+  string new_key = 2;
 }
 
 message FlagDeleted {
-  string flag_key = 1;
+  string key = 1;
 }
 
 message FlagArchived {
-  string flag_key = 1;
+  string key = 1;
 }
 
 message FlagUnarchived {
-  string flag_key = 1;
+  string key = 1;
 }
 
 message SettingUpdated {
@@ -132,7 +132,7 @@ message ChangeLogs {
 // ChangeLogs to advance the SDK's local state.
 message SubscribeResponse {
   oneof data {
-    Snapshot snapshot = 3;
-    ChangeLogs change_logs = 4;
+    Snapshot snapshot = 1;
+    ChangeLogs change_logs = 2;
   }
 }
