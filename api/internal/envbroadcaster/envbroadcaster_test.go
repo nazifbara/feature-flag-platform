@@ -2,6 +2,7 @@ package envbroadcaster
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -150,4 +151,65 @@ func TestConcurrentAccess(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// BenchmarkNotify measures how long Notify takes to fan out a wakeup to N
+// subscribers on the same environment (all channels coalescing without
+// blocking).
+func BenchmarkNotify(b *testing.B) {
+	for _, n := range []int{1, 10, 100, 1_000, 10_000} {
+		b.Run(fmt.Sprintf("subs=%d", n), func(b *testing.B) {
+			eb := New()
+			for range n {
+				eb.Subscribe("env-a", make(chan struct{}, 1))
+			}
+			b.ResetTimer()
+			for b.Loop() {
+				eb.Notify("env-a")
+			}
+		})
+	}
+}
+
+// BenchmarkWakeupLatency measures end-to-end latency from calling Notify until
+// a waiting subscriber goroutine wakes up from its channel, reporting p50/p95/p99.
+func BenchmarkWakeupLatency(b *testing.B) {
+	eb := New()
+	ch := make(chan struct{}, 1)
+	ack := make(chan time.Time, 1)
+	done := make(chan struct{})
+	eb.Subscribe("env-a", ch)
+
+	go func() {
+		for {
+			select {
+			case <-ch:
+				ack <- time.Now()
+			case <-done:
+				return
+			}
+		}
+	}()
+	defer close(done)
+
+	samples := make([]time.Duration, 0, b.N)
+	b.ResetTimer()
+	for b.Loop() {
+		start := time.Now()
+		eb.Notify("env-a")
+		woke := <-ack
+		samples = append(samples, woke.Sub(start))
+	}
+	b.StopTimer()
+
+	if len(samples) > 0 {
+		slices.Sort(samples)
+		pct := func(p float64) float64 {
+			idx := min(int(float64(len(samples))*p), len(samples)-1)
+			return float64(samples[idx].Nanoseconds())
+		}
+		b.ReportMetric(pct(0.50), "p50-ns")
+		b.ReportMetric(pct(0.95), "p95-ns")
+		b.ReportMetric(pct(0.99), "p99-ns")
+	}
 }
