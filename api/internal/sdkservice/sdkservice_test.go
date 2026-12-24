@@ -737,6 +737,62 @@ func TestSubscribe(t *testing.T) {
 			t.Errorf("fallback snapshot has %d flags, want %d", len(snap.Data), store.MaxChangesBehind+2)
 		}
 	})
+
+	// Multiple streams waking up at the same version share one singleflight
+	// call: followers don't execute the closure, so every stream must advance
+	// its version from the shared result rather than closure-local state.
+	t.Run("multiple concurrent streams share singleflight updates", func(t *testing.T) {
+		testutil.ResetDB(t, db)
+		ctx := context.Background()
+		env, err := st.CreateEnv(ctx, "prod", uuid.NewV7(), testActor)
+		if err != nil {
+			t.Fatalf("CreateEnv(): %v", err)
+		}
+		if _, err := st.CreateFlag(ctx, "flag-0", uuid.NewV7(), testActor); err != nil {
+			t.Fatalf("CreateFlag(flag-0): %v", err)
+		}
+
+		broadcaster := envbroadcaster.New()
+		client := newClient(t, dbURL, broadcaster)
+
+		const numStreams = 5
+		streamCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		streams := make([]sdkv1connect.SdkServiceSubscribeClientStream, numStreams)
+		for i := range numStreams {
+			stream, err := client.Subscribe(streamCtx, &sdkv1.SubscribeRequest{
+				EnvironmentId: env.ID.String(),
+				SinceVersion:  0,
+			})
+			if err != nil {
+				t.Fatalf("Subscribe(%d): %v", i, err)
+			}
+			defer stream.Close()
+			first := receiveWithTimeout(t, stream, 2*time.Second)
+			if first.GetSnapshot() == nil {
+				t.Fatalf("stream %d first message = %+v, want Snapshot", i, first)
+			}
+			streams[i] = stream
+		}
+
+		// Two consecutive live updates verify followers advance their
+		// SinceVersion cleanly instead of panicking or re-receiving old changes.
+		for _, key := range []string{"flag-1", "flag-2"} {
+			if _, err := st.CreateFlag(ctx, key, uuid.NewV7(), testActor); err != nil {
+				t.Fatalf("CreateFlag(%s): %v", key, err)
+			}
+			broadcaster.Notify(env.ID.String())
+
+			for i, stream := range streams {
+				msg := receiveWithTimeout(t, stream, 2*time.Second)
+				changes := msg.GetChangeLogs()
+				if changes == nil || len(changes.Items) != 1 || changes.Items[0].GetFlagCreated().GetKey() != key {
+					t.Fatalf("stream %d got %+v, want single flag-created for %s", i, msg, key)
+				}
+			}
+		}
+	})
 }
 
 // Invalid requests and missing environments fail with the expected Connect

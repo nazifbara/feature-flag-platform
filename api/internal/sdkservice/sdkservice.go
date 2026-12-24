@@ -17,23 +17,24 @@ import (
 	"github.com/nazifbara/feature-flag-platform/api/internal/utils"
 	sdkv1 "github.com/nazifbara/feature-flag-platform/gen/go/ffp/sdk/v1"
 	"github.com/nazifbara/feature-flag-platform/gen/go/ffp/sdk/v1/sdkv1connect"
+	"golang.org/x/sync/singleflight"
 )
 
 // Service implements the SdkService RPCs on top of the store.
 type Service struct {
 	store          *store.Store
 	envBroadcaster *envbroadcaster.EnvBroadcaster
+	group          singleflight.Group
 }
 
 // New returns a Service that reads flag state and changes from store.
 func New(store *store.Store, envBroadcaster *envbroadcaster.EnvBroadcaster) *Service {
-	return &Service{store: store, envBroadcaster: envBroadcaster}
+	return &Service{store: store, envBroadcaster: envBroadcaster, group: singleflight.Group{}}
 }
 
 // Subscribe streams an environment's flag state and subsequent changes to an
 // SDK client.
 func (s *Service) Subscribe(ctx context.Context, req *sdkv1.SubscribeRequest, stream sdkv1connect.SdkServiceSubscribeServerStream) error {
-	var synced bool
 	envID, err := utils.ParseID(req.EnvironmentId, "environment")
 	if err != nil {
 		return err
@@ -52,66 +53,93 @@ func (s *Service) Subscribe(ctx context.Context, req *sdkv1.SubscribeRequest, st
 		case <-ctx.Done():
 			return nil
 		case <-channel:
-			if err := s.syncOnce(ctx, req, stream, envID, synced); err != nil {
+			if err := s.syncOnce(ctx, req, stream, envID); err != nil {
 				return err
 			}
-			synced = true
 		}
 	}
 }
 
 // syncOnce fetches either a full snapshot or incremental changes since
 // req.SinceVersion and streams them to the client, advancing req.SinceVersion.
-func (s *Service) syncOnce(ctx context.Context, req *sdkv1.SubscribeRequest, stream sdkv1connect.SdkServiceSubscribeServerStream, envID uuid.UUID, synced bool) error {
-	dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if req.SinceVersion == 0 && !synced {
-		snapshotDB, err := s.store.SnapshotEnv(dbCtx, envID)
-		if err != nil {
-			return err
-		}
-		snapshot, err := dbToProtoSnapshot(snapshotDB)
-		if err != nil {
-			return connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
-		}
-		if err := stream.Send(&sdkv1.SubscribeResponse{
-			Data: &sdkv1.SubscribeResponse_Snapshot{
-				Snapshot: snapshot,
-			},
-		}); err != nil {
-			return err
-		}
-		req.SinceVersion = snapshotDB.Version
-	} else {
-		changeLogs, err := s.store.ChangeSince(dbCtx, database.ChangeSinceParams{
-			EnvironmentID: envID,
-			Version:       req.SinceVersion,
+func (s *Service) syncOnce(ctx context.Context, req *sdkv1.SubscribeRequest, stream sdkv1connect.SdkServiceSubscribeServerStream, envID uuid.UUID) error {
+	var resChn <-chan singleflight.Result
+	if req.SinceVersion == 0 {
+		resChn = s.group.DoChan("snapshot:"+envID.String(), func() (any, error) {
+			dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return s.snapshotProto(dbCtx, envID)
 		})
-		if err != nil {
-			var ce *connect.Error
-			if ok := errors.As(err, &ce); ok && ce.Code() == connect.CodeFailedPrecondition {
-				req.SinceVersion = 0
-				return s.syncOnce(ctx, req, stream, envID, false)
+	} else {
+		resChn = s.group.DoChan(fmt.Sprintf("changes:%s:%d", envID, req.SinceVersion), func() (any, error) {
+			dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			changeLogs, groupErr := s.store.ChangeSince(dbCtx, database.ChangeSinceParams{
+				EnvironmentID: envID,
+				Version:       req.SinceVersion,
+			})
+			if groupErr != nil {
+				var ce *connect.Error
+				if ok := errors.As(groupErr, &ce); ok && ce.Code() == connect.CodeFailedPrecondition {
+					return s.snapshotProto(dbCtx, envID)
+				}
+				return nil, groupErr
 			}
-			return err
+			if len(changeLogs) == 0 {
+				return nil, nil
+			}
+			changeLogsProto, err := changeLogsToProto(changeLogs)
+			if err != nil {
+				return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+			}
+			return changeLogsProto, nil
+		})
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case res := <-resChn:
+		if res.Err != nil {
+			return res.Err
 		}
-		if len(changeLogs) == 0 {
-			return nil
+		if snapshot, ok := res.Val.(*sdkv1.Snapshot); ok {
+			if err := stream.Send(&sdkv1.SubscribeResponse{
+				Data: &sdkv1.SubscribeResponse_Snapshot{
+					Snapshot: snapshot,
+				},
+			}); err != nil {
+				return err
+			}
+			req.SinceVersion = snapshot.Version
 		}
-		changeLogsProto, err := changeLogsToProto(changeLogs)
-		if err != nil {
-			return connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+		if changeLogsProto, ok := res.Val.(*sdkv1.ChangeLogs); ok {
+			if err := stream.Send(&sdkv1.SubscribeResponse{
+				Data: &sdkv1.SubscribeResponse_ChangeLogs{
+					ChangeLogs: changeLogsProto,
+				},
+			}); err != nil {
+				return err
+			}
+			req.SinceVersion = changeLogsProto.Items[len(changeLogsProto.Items)-1].TargetVersion
 		}
-		if err := stream.Send(&sdkv1.SubscribeResponse{
-			Data: &sdkv1.SubscribeResponse_ChangeLogs{
-				ChangeLogs: changeLogsProto,
-			},
-		}); err != nil {
-			return err
-		}
-		req.SinceVersion = changeLogs[len(changeLogs)-1].TargetVersion
 	}
 	return nil
+}
+
+// snapshotProto fetches an environment snapshot from the store and converts it
+// into the API's Snapshot message.
+func (s *Service) snapshotProto(ctx context.Context, envID uuid.UUID) (*sdkv1.Snapshot, error) {
+	snapshotDB, err := s.store.SnapshotEnv(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := dbToProtoSnapshot(snapshotDB)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, connect.CodeInternal.String()).WithCause(err)
+	}
+
+	return snapshot, nil
 }
 
 // changeLogsToProto converts stored change_logs rows into the API's ChangeLogs
