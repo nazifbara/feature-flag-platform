@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 	"uuid"
 
 	"github.com/nazifbara/feature-flag-platform/api/internal/database"
@@ -58,5 +59,16 @@ func New(dbURL string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	db.SetMaxOpenConns(25)
+	db.SetMaxIdleConns(25)
+	db.SetConnMaxLifetime(5 * time.Minute)
+	db.SetConnMaxIdleTime(2 * time.Minute)
+
 	return &Store{Queries: database.New(db), db: db}, nil
+}
+
+// Close closes the underlying database connection pool.
+func (s *Store) Close() error {
+	return s.db.Close()
 }

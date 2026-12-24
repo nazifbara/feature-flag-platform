@@ -70,6 +70,10 @@ func run(ctx context.Context, cancel context.CancelFunc, httpPort int) int {
 		logger.Error("failed to shutdown the server", slog.Any("error", err))
 		return 1
 	}
+	if err := store.Close(); err != nil {
+		logger.Error("failed to close db connection", slog.Any("error", err))
+		return 1
+	}
 	for range 2 {
 		if err := <-errChan; err != nil {
 			logger.Error("server error", slog.Any("error", err))
