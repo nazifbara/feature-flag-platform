@@ -43,7 +43,7 @@ message FlagCreated {
   string key = 2;
   string salt = 3;
   bool enabled = 4;
-  double fallthrough = 5;
+  float fallthrough = 5;
 }
 
 message FlagUpdated {

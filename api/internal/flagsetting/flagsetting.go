@@ -194,7 +194,7 @@ func ruleToProto(storedRule database.Rule) (*flagsettingv1.Rule, error) {
 		FlagSettingId: storedRule.FlagSettingID.String(),
 		Position:      storedRule.Position,
 		Name:          storedRule.Name,
-		Serve:         float64(storedRule.Serve),
+		Serve:         storedRule.Serve,
 		Clauses:       clauses,
 		CreatedAt:     timestamppb.New(storedRule.CreatedAt),
 		UpdatedAt:     timestamppb.New(storedRule.UpdatedAt),

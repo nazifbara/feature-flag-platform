@@ -259,7 +259,7 @@ type FlagCreated struct {
 	Key           string                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
 	Salt          string                 `protobuf:"bytes,3,opt,name=salt,proto3" json:"salt,omitempty"`
 	Enabled       bool                   `protobuf:"varint,4,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Fallthrough   float64                `protobuf:"fixed64,5,opt,name=fallthrough,proto3" json:"fallthrough,omitempty"`
+	Fallthrough   float32                `protobuf:"fixed32,5,opt,name=fallthrough,proto3" json:"fallthrough,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -322,7 +322,7 @@ func (x *FlagCreated) GetEnabled() bool {
 	return false
 }
 
-func (x *FlagCreated) GetFallthrough() float64 {
+func (x *FlagCreated) GetFallthrough() float32 {
 	if x != nil {
 		return x.Fallthrough
 	}
@@ -1288,7 +1288,7 @@ const file_ffp_sdk_v1_sdk_proto_rawDesc = "" +
 	"\x03key\x18\x02 \x01(\tR\x03key\x12\x12\n" +
 	"\x04salt\x18\x03 \x01(\tR\x04salt\x12\x18\n" +
 	"\aenabled\x18\x04 \x01(\bR\aenabled\x12 \n" +
-	"\vfallthrough\x18\x05 \x01(\x01R\vfallthrough\"?\n" +
+	"\vfallthrough\x18\x05 \x01(\x02R\vfallthrough\"?\n" +
 	"\vFlagUpdated\x12\x17\n" +
 	"\aold_key\x18\x01 \x01(\tR\x06oldKey\x12\x17\n" +
 	"\anew_key\x18\x02 \x01(\tR\x06newKey\"\x1f\n" +

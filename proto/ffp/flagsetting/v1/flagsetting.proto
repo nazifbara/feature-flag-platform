@@ -31,7 +31,7 @@ message Rule {
   string flag_setting_id = 2;
   int32 position = 3;
   string name = 8;
-  double serve = 4;
+  float serve = 4;
   repeated Clause clauses = 5;
   google.protobuf.Timestamp created_at = 6;
   google.protobuf.Timestamp updated_at = 7;

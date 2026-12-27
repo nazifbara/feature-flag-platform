@@ -167,7 +167,7 @@ func changeLogsToProto(changeLogsDB []database.ChangeLog) (*sdkv1.ChangeLogs, er
 					Key:         l.FlagNewKey.String,
 					Salt:        l.FlagSalt.String,
 					Enabled:     l.Enabled.Bool,
-					Fallthrough: l.Fallthrough.Float64,
+					Fallthrough: float32(l.Fallthrough.Float64),
 				},
 			}
 		case "flag-updated":
