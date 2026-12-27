@@ -243,3 +243,191 @@ func TestNewFlagConfigCopiesInputs(t *testing.T) {
 		t.Errorf("rules changed after caller modified its slice:\n%s", diff)
 	}
 }
+
+func TestFlagConfigRuleMutations(t *testing.T) {
+	clause := func(val string) []Clause {
+		return []Clause{mustNewClause(t, "country", EqOp, StringClause, val)}
+	}
+	mustRule := func(val string, serve float32) Rule {
+		r, err := NewRule(uuid.New(), clause(val), serve)
+		if err != nil {
+			t.Fatalf("NewRule(%s): %v", val, err)
+		}
+		return r
+	}
+	ruleIDs := func(cfg FlagConfig) []uuid.UUID {
+		ids := make([]uuid.UUID, len(cfg.rules))
+		for i, r := range cfg.rules {
+			ids[i] = r.id
+		}
+		return ids
+	}
+
+	rA := mustRule("A", 0.1)
+	rB := mustRule("B", 0.2)
+	rC := mustRule("C", 0.3)
+	rD := mustRule("D", 0.4)
+	rNewID := uuid.New()
+
+	base, err := NewFlagConfig(true, "s4lt", testFlagID, nil, []Rule{rA, rB, rC}, 0.5)
+	if err != nil {
+		t.Fatalf("NewFlagConfig(): %v", err)
+	}
+
+	t.Run("InsertRule inserts at beginning, middle, and end without overwriting", func(t *testing.T) {
+		tests := map[string]struct {
+			pos  int
+			want []uuid.UUID
+		}{
+			"at start":  {0, []uuid.UUID{rNewID, rA.id, rB.id, rC.id}},
+			"in middle": {1, []uuid.UUID{rA.id, rNewID, rB.id, rC.id}},
+			"at end":    {3, []uuid.UUID{rA.id, rB.id, rC.id, rNewID}},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				got, err := base.InsertRule(rNewID, clause("X"), 0.9, tc.pos)
+				if err != nil {
+					t.Fatalf("InsertRule(pos=%d): %v", tc.pos, err)
+				}
+				if diff := cmp.Diff(tc.want, ruleIDs(got)); diff != "" {
+					t.Errorf("InsertRule(pos=%d) ids mismatch (-want +got):\n%s", tc.pos, diff)
+				}
+				// Original FlagConfig must stay untouched.
+				if diff := cmp.Diff([]uuid.UUID{rA.id, rB.id, rC.id}, ruleIDs(base)); diff != "" {
+					t.Errorf("base mutated by InsertRule:\n%s", diff)
+				}
+			})
+		}
+	})
+
+	t.Run("InsertRule into empty rules at position 0", func(t *testing.T) {
+		empty, err := NewFlagConfig(true, "s4lt", testFlagID, nil, nil, 0)
+		if err != nil {
+			t.Fatalf("NewFlagConfig(): %v", err)
+		}
+		got, err := empty.InsertRule(rNewID, clause("X"), 0.5, 0)
+		if err != nil {
+			t.Fatalf("InsertRule(0): %v", err)
+		}
+		if diff := cmp.Diff([]uuid.UUID{rNewID}, ruleIDs(got)); diff != "" {
+			t.Errorf("InsertRule(0) on empty rules (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("InsertRule rejects out-of-range positions", func(t *testing.T) {
+		for _, pos := range []int{-1, 4} {
+			if _, err := base.InsertRule(rNewID, clause("X"), 0.5, pos); err == nil {
+				t.Errorf("InsertRule(pos=%d) = nil error, want out-of-range error", pos)
+			}
+		}
+	})
+
+	t.Run("MoveRule shifts intervening rules instead of swapping", func(t *testing.T) {
+		four, err := NewFlagConfig(true, "s4lt", testFlagID, nil, []Rule{rA, rB, rC, rD}, 0.5)
+		if err != nil {
+			t.Fatalf("NewFlagConfig(): %v", err)
+		}
+		tests := map[string]struct {
+			oldPos, newPos int
+			want           []uuid.UUID
+		}{
+			"move last to first":  {3, 0, []uuid.UUID{rD.id, rA.id, rB.id, rC.id}},
+			"move first to last":  {0, 3, []uuid.UUID{rB.id, rC.id, rD.id, rA.id}},
+			"move middle forward": {1, 2, []uuid.UUID{rA.id, rC.id, rB.id, rD.id}},
+			"move to same spot":   {2, 2, []uuid.UUID{rA.id, rB.id, rC.id, rD.id}},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				got, err := four.MoveRule(tc.oldPos, tc.newPos)
+				if err != nil {
+					t.Fatalf("MoveRule(%d, %d): %v", tc.oldPos, tc.newPos, err)
+				}
+				if diff := cmp.Diff(tc.want, ruleIDs(got)); diff != "" {
+					t.Errorf("MoveRule(%d, %d) ids mismatch (-want +got):\n%s", tc.oldPos, tc.newPos, diff)
+				}
+				if diff := cmp.Diff([]uuid.UUID{rA.id, rB.id, rC.id, rD.id}, ruleIDs(four)); diff != "" {
+					t.Errorf("original mutated by MoveRule:\n%s", diff)
+				}
+			})
+		}
+	})
+
+	t.Run("DeleteRule removes the rule and shrinks len", func(t *testing.T) {
+		tests := map[string]struct {
+			pos  int
+			want []uuid.UUID
+		}{
+			"first":  {0, []uuid.UUID{rB.id, rC.id}},
+			"middle": {1, []uuid.UUID{rA.id, rC.id}},
+			"last":   {2, []uuid.UUID{rA.id, rB.id}},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				got, err := base.DeleteRule(tc.pos)
+				if err != nil {
+					t.Fatalf("DeleteRule(%d): %v", tc.pos, err)
+				}
+				if diff := cmp.Diff(tc.want, ruleIDs(got)); diff != "" {
+					t.Errorf("DeleteRule(%d) ids mismatch (-want +got):\n%s", tc.pos, diff)
+				}
+				if diff := cmp.Diff([]uuid.UUID{rA.id, rB.id, rC.id}, ruleIDs(base)); diff != "" {
+					t.Errorf("base mutated by DeleteRule:\n%s", diff)
+				}
+			})
+		}
+	})
+
+	t.Run("DeleteRule rejects out-of-range positions", func(t *testing.T) {
+		for _, pos := range []int{-1, 3} {
+			if _, err := base.DeleteRule(pos); err == nil {
+				t.Errorf("DeleteRule(pos=%d) = nil error, want error", pos)
+			}
+		}
+	})
+
+	t.Run("WithSetting updates enabled and fallthrough and rejects invalid fall", func(t *testing.T) {
+		got, err := base.WithSetting(0.75, false)
+		if err != nil {
+			t.Fatalf("WithSetting(): %v", err)
+		}
+		if got.enabled != false || got.fall != 0.75 {
+			t.Errorf("WithSetting() = (enabled=%v, fall=%v), want (false, 0.75)", got.enabled, got.fall)
+		}
+		if base.enabled != true || base.fall != 0.5 {
+			t.Errorf("base mutated by WithSetting: (enabled=%v, fall=%v)", base.enabled, base.fall)
+		}
+		for _, badFall := range []float32{-0.1, 1.1, float32(math.NaN())} {
+			if _, err := base.WithSetting(badFall, true); err == nil {
+				t.Errorf("WithSetting(%v) = nil error, want error", badFall)
+			}
+		}
+	})
+
+	t.Run("UpdateRule preserves rule ID and updates clauses and serve", func(t *testing.T) {
+		newClauses := clause("UPDATED")
+		got, err := base.UpdateRule(newClauses, 0.9, 1)
+		if err != nil {
+			t.Fatalf("UpdateRule(pos=1): %v", err)
+		}
+		if got.rules[1].id != rB.id {
+			t.Errorf("UpdateRule changed rule ID from %s to %s", rB.id, got.rules[1].id)
+		}
+		if got.rules[1].serve != 0.9 {
+			t.Errorf("UpdateRule serve = %v, want 0.9", got.rules[1].serve)
+		}
+		if base.rules[1].serve != 0.2 {
+			t.Errorf("base mutated by UpdateRule: serve = %v", base.rules[1].serve)
+		}
+		for _, pos := range []int{-1, 3} {
+			if _, err := base.UpdateRule(newClauses, 0.5, pos); err == nil {
+				t.Errorf("UpdateRule(pos=%d) = nil error, want error", pos)
+			}
+		}
+		if _, err := base.UpdateRule(nil, 0.5, 1); err == nil {
+			t.Error("UpdateRule(nil clauses) = nil error, want error")
+		}
+		if _, err := base.UpdateRule(newClauses, 1.5, 1); err == nil {
+			t.Error("UpdateRule(serve=1.5) = nil error, want error")
+		}
+	})
+}
