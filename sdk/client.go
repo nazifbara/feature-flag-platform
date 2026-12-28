@@ -5,6 +5,7 @@ package sdk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -84,6 +85,8 @@ func (c *Client) Start(ctx context.Context, envID string, sinceVersion int64) er
 func (c *Client) handleMessage(msg *sdkv1.SubscribeResponse) error {
 	if _, ok := msg.Data.(*sdkv1.SubscribeResponse_Snapshot); ok {
 		return c.store.applySnapshot(msg.GetSnapshot())
+	} else if _, ok := msg.Data.(*sdkv1.SubscribeResponse_ChangeLogs); ok {
+		return c.store.applyChangeLogs(msg.GetChangeLogs())
 	}
-	return nil
+	return fmt.Errorf("unknown message %T", msg)
 }

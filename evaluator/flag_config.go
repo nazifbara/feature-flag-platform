@@ -13,6 +13,9 @@ type FlagConfig struct {
 	// id identifies the flag and is mixed into the hash, so flags stay
 	// independent and renaming one moves nobody
 	id uuid.UUID
+
+	archived bool
+
 	// salt is mixed into the hash that buckets users for percentage rollouts
 	salt string
 	// enabled is the master switch. When true we procces with the
@@ -77,6 +80,18 @@ func (c FlagConfig) Copy() FlagConfig {
 	clone.allowlist = maps.Clone(c.allowlist)
 	clone.rules = slices.Clone(c.rules)
 	return clone
+}
+
+func (c FlagConfig) Archive() FlagConfig {
+	configCopy := c.Copy()
+	configCopy.archived = true
+	return configCopy
+}
+
+func (c FlagConfig) Unarchive() FlagConfig {
+	configCopy := c.Copy()
+	configCopy.archived = false
+	return configCopy
 }
 
 // WithSetting returns a copy of c with its fallthrough and enabled master
