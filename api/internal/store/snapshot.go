@@ -19,6 +19,7 @@ type EnvSnapshot struct {
 	FlagSettings map[string]struct {
 		ID          uuid.UUID `json:"id"`
 		Salt        string    `json:"salt"`
+		Archived    bool      `json:"archived"`
 		Enabled     bool      `json:"enabled"`
 		Fallthrough float32   `json:"fallthrough"`
 		Rules       []struct {

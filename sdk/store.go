@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"sync"
@@ -80,6 +81,9 @@ func (s *store) applySnapshot(snapshot *sdkv1.Snapshot) error {
 		if err != nil {
 			return err
 		}
+		if setting.Archived {
+			flagConfig = flagConfig.Archive()
+		}
 		next[key] = flagConfig
 	}
 	s.rwmux.Lock()
@@ -112,7 +116,7 @@ func (s *store) applyChangeLogs(changeLogs *sdkv1.ChangeLogs) error {
 	for i, change := range changes {
 		targetVersion := changeLogs.Items[i].TargetVersion
 		if targetVersion != version+1 {
-			return fmt.Errorf("can't apply change from %d to %d", s.version, targetVersion)
+			return fmt.Errorf("can't apply change from %d to %d", version, targetVersion)
 		}
 		next, err = change.apply(next)
 		if err != nil {
@@ -212,16 +216,12 @@ type change interface {
 
 type environmentDeletedChange struct{}
 
-type ErrEnvironmentDeleted struct {
-	message string
-}
-
-func (e ErrEnvironmentDeleted) Error() string {
-	return e.message
-}
+// ErrEnvironmentDeleted is returned when the subscribed environment has been
+// deleted on the server.
+var ErrEnvironmentDeleted error = errors.New("environment deleted")
 
 func (c environmentDeletedChange) apply(configs flagConfigs) (flagConfigs, error) {
-	return nil, ErrEnvironmentDeleted{message: "environment deleted"}
+	return nil, ErrEnvironmentDeleted
 }
 
 type flagCreatedChange struct {

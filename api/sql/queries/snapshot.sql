@@ -12,6 +12,7 @@ WITH settings AS (
             jsonb_build_object(
                 'id', f.id,
                 'salt', f.salt,
+                'archived', f.archived,
                 'enabled', fs.enabled,
                 'fallthrough', fs.fallthrough,
                 'rules', coalesce((

@@ -34,6 +34,7 @@ message FlagSetting {
   bool enabled = 3;
   float fallthrough = 4;
   repeated Rule rules = 5;
+  bool archived = 6;
 }
 
 message EnvironmentDeleted {}

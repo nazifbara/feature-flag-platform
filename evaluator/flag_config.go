@@ -82,12 +82,15 @@ func (c FlagConfig) Copy() FlagConfig {
 	return clone
 }
 
+// Archive returns a copy of c marked as archived, so Evaluate returns off with
+// FlagArchived.
 func (c FlagConfig) Archive() FlagConfig {
 	configCopy := c.Copy()
 	configCopy.archived = true
 	return configCopy
 }
 
+// Unarchive returns a copy of c with its archived flag cleared.
 func (c FlagConfig) Unarchive() FlagConfig {
 	configCopy := c.Copy()
 	configCopy.archived = false

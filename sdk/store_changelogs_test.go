@@ -138,11 +138,11 @@ func TestApplyChangeLogsActions(t *testing.T) {
 				}
 			},
 		},
-		"flag-archived keeps the flag": {
+		"flag-archived keeps the flag and evaluates off": {
 			action: func(f changeLogFixture) any { return &sdkv1.FlagArchived{Key: "checkout"} },
 			check: func(t *testing.T, f changeLogFixture) {
-				if _, ok := f.s.flagConfigs["checkout"]; !ok {
-					t.Error("checkout missing after flag-archived")
+				if on, reason := eval(t, f.s, "checkout"); on || reason != evaluator.FlagArchived {
+					t.Errorf("checkout = (%v, %q), want (false, %q)", on, reason, evaluator.FlagArchived)
 				}
 			},
 		},
@@ -331,7 +331,7 @@ func TestApplyChangeLogsEnvironmentDeleted(t *testing.T) {
 		entry(4, &sdkv1.FlagDeleted{Key: "checkout"}),
 		entry(5, &sdkv1.EnvironmentDeleted{}),
 	))
-	if _, ok := errors.AsType[ErrEnvironmentDeleted](err); !ok {
+	if !errors.Is(err, ErrEnvironmentDeleted) {
 		t.Fatalf("applyChangeLogs() = %v, want errEnvironmentDeleted", err)
 	}
 	if _, ok := f.s.flagConfigs["checkout"]; !ok || f.s.version != 3 {

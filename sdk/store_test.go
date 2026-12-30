@@ -95,6 +95,27 @@ func TestApplySnapshot(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves archived state from snapshot", func(t *testing.T) {
+		s := newStore()
+		snap := sampleSnapshot(3, "prod", "checkout", uuid.New(), uuid.New(), true)
+		snap.Data["checkout"].Archived = true
+		if err := s.applySnapshot(snap); err != nil {
+			t.Fatalf("applySnapshot(): %v", err)
+		}
+		on, reason, err := evaluator.Evaluate(s.flagConfigs["checkout"], map[string][]any{
+			"user_key": {"user-1"},
+			"country":  {"FR"},
+			"beta":     {true},
+			"age":      {float64(21)},
+		})
+		if err != nil {
+			t.Fatalf("Evaluate(): %v", err)
+		}
+		if on || reason != evaluator.FlagArchived {
+			t.Fatalf("Evaluate() = (%v, %q), want (false, %q)", on, reason, evaluator.FlagArchived)
+		}
+	})
+
 	t.Run("replaces previous snapshot and removes deleted flags", func(t *testing.T) {
 		s := newStore()
 		if err := s.applySnapshot(sampleSnapshot(3, "prod", "old-flag", uuid.New(), uuid.New(), true)); err != nil {

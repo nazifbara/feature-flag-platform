@@ -12,6 +12,7 @@ const (
 	AllowlistMatchReason = "allowlist_match"
 	RuleMatchReason      = "rule_match="
 	FallthroughReason    = "fallthrough"
+	FlagArchived         = "flag_archived"
 )
 
 // Evaluate decides whether the flag is on for the user in attributes' user_key,
@@ -19,6 +20,9 @@ const (
 // first matching rule, or else the fallthrough, sets the share of users who get
 // it, and the user's bucket decides if they're among them.
 func Evaluate(flagConfig FlagConfig, attributes map[string][]any) (on bool, reason string, err error) {
+	if flagConfig.archived {
+		return false, FlagArchived, nil
+	}
 	if !flagConfig.enabled {
 		return false, MasterSwitchReason, nil
 	}

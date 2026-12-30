@@ -291,6 +291,7 @@ func dbToProtoSnapshot(snapshotDB store.EnvSnapshot) (*sdkv1.Snapshot, error) {
 		result.Data[key] = &sdkv1.FlagSetting{
 			Id:          value.ID.String(),
 			Salt:        value.Salt,
+			Archived:    value.Archived,
 			Fallthrough: value.Fallthrough,
 			Enabled:     value.Enabled,
 			Rules:       rules,

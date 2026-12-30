@@ -430,4 +430,30 @@ func TestFlagConfigRuleMutations(t *testing.T) {
 			t.Error("UpdateRule(serve=1.5) = nil error, want error")
 		}
 	})
+
+	t.Run("Archive and Unarchive toggle archived without mutating base", func(t *testing.T) {
+		archived := base.Archive()
+		if !archived.archived {
+			t.Fatal("Archive() did not mark config archived")
+		}
+		if base.archived {
+			t.Fatal("base mutated by Archive()")
+		}
+		on, reason, err := Evaluate(archived, map[string][]any{"user_key": {"alice"}})
+		if err != nil || on || reason != FlagArchived {
+			t.Errorf("Evaluate(archived) = (%v, %q, %v), want (false, %q, nil)", on, reason, err, FlagArchived)
+		}
+
+		unarchived := archived.Unarchive()
+		if unarchived.archived {
+			t.Fatal("Unarchive() did not clear archived")
+		}
+		if !archived.archived {
+			t.Fatal("archived mutated by Unarchive()")
+		}
+		_, reason, err = Evaluate(unarchived, map[string][]any{"user_key": {"alice"}, "country": {"A"}})
+		if err != nil || reason != RuleMatchReason+rA.id.String() {
+			t.Errorf("Evaluate(unarchived) = (_, %q, %v), want (_, %q, nil)", reason, err, RuleMatchReason+rA.id.String())
+		}
+	})
 }
