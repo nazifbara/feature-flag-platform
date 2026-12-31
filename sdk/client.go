@@ -12,8 +12,23 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/nazifbara/feature-flag-platform/evaluator"
 	sdkv1 "github.com/nazifbara/feature-flag-platform/gen/go/ffp/sdk/v1"
 	"github.com/nazifbara/feature-flag-platform/gen/go/ffp/sdk/v1/sdkv1connect"
+)
+
+var (
+	// ErrEnvironmentDeleted is returned when the subscribed environment has been
+	// deleted on the server.
+	ErrEnvironmentDeleted error = errors.New("environment deleted")
+
+	// ErrFlagNotFound is returned by Evaluate when no flag with the requested
+	// key exists in the synced environment.
+	ErrFlagNotFound = errors.New("flag key not found")
+
+	// ErrNotReady is returned by Evaluate before the client has applied its
+	// first snapshot or change log from the server.
+	ErrNotReady = errors.New("not ready")
 )
 
 // Client connects to the SDK server and consumes flag state updates over a
@@ -80,6 +95,21 @@ func (c *Client) Start(ctx context.Context, envID string, sinceVersion int64) er
 			return err
 		}
 	}
+}
+
+// Evaluate evaluates flagKey against attributes using the locally synced flag
+// configuration. When the client is not ready, flagKey does not exist, or
+// evaluation fails, it returns defaultVal with the corresponding error.
+func (c *Client) Evaluate(flagKey string, attributes map[string][]any, defaultVal bool) (on bool, reason string, err error) {
+	config, err := c.store.get(flagKey)
+	if err != nil {
+		return defaultVal, "", err
+	}
+	on, reason, err = evaluator.Evaluate(config, attributes)
+	if err != nil {
+		return defaultVal, "", err
+	}
+	return on, reason, nil
 }
 
 func (c *Client) handleMessage(msg *sdkv1.SubscribeResponse) error {

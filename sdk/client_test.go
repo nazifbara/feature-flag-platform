@@ -6,11 +6,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/nazifbara/feature-flag-platform/evaluator"
 	sdkv1 "github.com/nazifbara/feature-flag-platform/gen/go/ffp/sdk/v1"
 	"github.com/nazifbara/feature-flag-platform/gen/go/ffp/sdk/v1/sdkv1connect"
 )
@@ -144,4 +147,110 @@ func TestClientStartSubscribeErrorDoesNotPanic(t *testing.T) {
 	if err := c.Start(context.Background(), "env-123", 0); !errors.Is(err, want) {
 		t.Fatalf("Start() = %v, want %v", err, want)
 	}
+}
+
+func TestClientEvaluate(t *testing.T) {
+	attrs := map[string][]any{
+		"user_key": {"user-1"},
+		"country":  {"FR"},
+		"beta":     {true},
+		"age":      {float64(21)},
+	}
+
+	t.Run("before sync returns defaultVal and ErrNotReady", func(t *testing.T) {
+		c := &Client{store: newStore()}
+		for _, def := range []bool{false, true} {
+			on, reason, err := c.Evaluate("checkout", attrs, def)
+			if on != def || reason != "" || !errors.Is(err, ErrNotReady) {
+				t.Errorf("Evaluate(def=%v) = (%v, %q, %v), want (%v, \"\", ErrNotReady)", def, on, reason, err, def)
+			}
+		}
+	})
+
+	t.Run("missing flag returns defaultVal and ErrFlagNotFound", func(t *testing.T) {
+		c := &Client{store: newStore()}
+		if err := c.store.applySnapshot(sampleSnapshot(1, "prod", "checkout", uuid.New(), uuid.New(), true)); err != nil {
+			t.Fatalf("applySnapshot(): %v", err)
+		}
+		for _, def := range []bool{false, true} {
+			on, reason, err := c.Evaluate("unknown", attrs, def)
+			if on != def || reason != "" || !errors.Is(err, ErrFlagNotFound) {
+				t.Errorf("Evaluate(def=%v) = (%v, %q, %v), want (%v, \"\", ErrFlagNotFound)", def, on, reason, err, def)
+			}
+		}
+	})
+
+	t.Run("evaluation error returns defaultVal and error", func(t *testing.T) {
+		c := &Client{store: newStore()}
+		if err := c.store.applySnapshot(sampleSnapshot(1, "prod", "checkout", uuid.New(), uuid.New(), true)); err != nil {
+			t.Fatalf("applySnapshot(): %v", err)
+		}
+		// Missing user_key triggers an evaluator error.
+		on, reason, err := c.Evaluate("checkout", map[string][]any{"country": {"FR"}}, true)
+		if !on || reason != "" || err == nil {
+			t.Errorf("Evaluate(missing user_key) = (%v, %q, %v), want (true, \"\", non-nil err)", on, reason, err)
+		}
+	})
+
+	t.Run("evaluates matching rule, disabled, and archived flags", func(t *testing.T) {
+		c := &Client{store: newStore()}
+		flagID, ruleID := uuid.New(), uuid.New()
+		snap := sampleSnapshot(1, "prod", "checkout", flagID, ruleID, true)
+		if err := c.store.applySnapshot(snap); err != nil {
+			t.Fatalf("applySnapshot(): %v", err)
+		}
+
+		on, reason, err := c.Evaluate("checkout", attrs, false)
+		if err != nil || !on || reason != evaluator.RuleMatchReason+ruleID.String() {
+			t.Fatalf("Evaluate(enabled) = (%v, %q, %v), want (true, %q, nil)", on, reason, err, evaluator.RuleMatchReason+ruleID.String())
+		}
+
+		// Disabled flag returns false regardless of defaultVal=true.
+		if err := c.store.applyChangeLogs(batch(entry(2, &sdkv1.SettingUpdated{FlagKey: "checkout", Enabled: false}))); err != nil {
+			t.Fatalf("applyChangeLogs(disable): %v", err)
+		}
+		on, reason, err = c.Evaluate("checkout", attrs, true)
+		if err != nil || on || reason != evaluator.MasterSwitchReason {
+			t.Fatalf("Evaluate(disabled) = (%v, %q, %v), want (false, %q, nil)", on, reason, err, evaluator.MasterSwitchReason)
+		}
+
+		// Archived flag returns false with FlagArchived regardless of defaultVal=true.
+		if err := c.store.applyChangeLogs(batch(entry(3, &sdkv1.FlagArchived{Key: "checkout"}))); err != nil {
+			t.Fatalf("applyChangeLogs(archive): %v", err)
+		}
+		on, reason, err = c.Evaluate("checkout", attrs, true)
+		if err != nil || on || reason != evaluator.FlagArchived {
+			t.Fatalf("Evaluate(archived) = (%v, %q, %v), want (false, %q, nil)", on, reason, err, evaluator.FlagArchived)
+		}
+	})
+
+	t.Run("concurrent Evaluate during updates is race-free", func(t *testing.T) {
+		c := &Client{store: newStore()}
+		flagID, ruleID := uuid.New(), uuid.New()
+		if err := c.store.applySnapshot(sampleSnapshot(1, "prod", "checkout", flagID, ruleID, true)); err != nil {
+			t.Fatalf("applySnapshot(): %v", err)
+		}
+
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				for range 200 {
+					_, _, err := c.Evaluate("checkout", attrs, false)
+					if err != nil {
+						t.Errorf("Evaluate(): %v", err)
+						return
+					}
+				}
+			})
+		}
+		for v := int64(2); v <= 40; v++ {
+			if err := c.store.applyChangeLogs(batch(entry(v, &sdkv1.SettingUpdated{
+				FlagKey: "checkout",
+				Enabled: v%2 == 0,
+			}))); err != nil {
+				t.Fatalf("applyChangeLogs(%d): %v", v, err)
+			}
+		}
+		wg.Wait()
+	})
 }

@@ -1,7 +1,6 @@
 package sdk
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"sync"
@@ -32,6 +31,7 @@ type flagConfigs = map[string]evaluator.FlagConfig
 // store holds the SDK's local flag configurations, environment name, and
 // synced version in memory for concurrent evaluation.
 type store struct {
+	ready           bool
 	environmentName string
 	version         int64
 	flagConfigs     flagConfigs
@@ -44,6 +44,21 @@ func newStore() *store {
 		flagConfigs: make(flagConfigs),
 		rwmux:       sync.RWMutex{},
 	}
+}
+
+// get looks up flagKey under the read lock, returning ErrNotReady before the
+// store has synced or ErrFlagNotFound if the key is absent.
+func (s *store) get(flagKey string) (evaluator.FlagConfig, error) {
+	s.rwmux.RLock()
+	defer s.rwmux.RUnlock()
+	if !s.ready {
+		return evaluator.FlagConfig{}, ErrNotReady
+	}
+	config, ok := s.flagConfigs[flagKey]
+	if !ok {
+		return evaluator.FlagConfig{}, ErrFlagNotFound
+	}
+	return config, nil
 }
 
 // applySnapshot atomically replaces the store's version, environment name, and
@@ -90,6 +105,7 @@ func (s *store) applySnapshot(snapshot *sdkv1.Snapshot) error {
 	s.version = snapshot.Version
 	s.environmentName = snapshot.EnvironmentName
 	s.flagConfigs = next
+	s.ready = true
 	s.rwmux.Unlock()
 	return nil
 }
@@ -127,6 +143,7 @@ func (s *store) applyChangeLogs(changeLogs *sdkv1.ChangeLogs) error {
 	s.rwmux.Lock()
 	s.flagConfigs = next
 	s.version = version
+	s.ready = true
 	s.rwmux.Unlock()
 	return nil
 }
@@ -215,10 +232,6 @@ type change interface {
 }
 
 type environmentDeletedChange struct{}
-
-// ErrEnvironmentDeleted is returned when the subscribed environment has been
-// deleted on the server.
-var ErrEnvironmentDeleted error = errors.New("environment deleted")
 
 func (c environmentDeletedChange) apply(configs flagConfigs) (flagConfigs, error) {
 	return nil, ErrEnvironmentDeleted
