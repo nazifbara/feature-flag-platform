@@ -56,9 +56,10 @@ func startFakeServer(t *testing.T, fn func(context.Context, *sdkv1.SubscribeRequ
 	return ts.URL
 }
 
-// Start sends envID and sinceVersion, reads messages until the server closes
-// cleanly, and returns nil on EOF.
+// Start sends the client's envID and synced version (0 initially), reads
+// messages until the server closes cleanly, and returns nil on EOF.
 func TestClientStartCleanEOF(t *testing.T) {
+	envID := uuid.New().String()
 	var gotReq *sdkv1.SubscribeRequest
 	url := startFakeServer(t, func(ctx context.Context, req *sdkv1.SubscribeRequest, stream sdkv1connect.SdkServiceSubscribeServerStream) error {
 		gotReq = req
@@ -72,12 +73,15 @@ func TestClientStartCleanEOF(t *testing.T) {
 		return nil
 	})
 
-	c := New(url)
-	if err := c.Start(context.Background(), "env-123", 4); err != nil {
+	c, err := New(url, envID)
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+	if err := c.Start(context.Background()); err != nil {
 		t.Fatalf("Start() = %v, want nil on EOF", err)
 	}
-	if gotReq == nil || gotReq.EnvironmentId != "env-123" || gotReq.SinceVersion != 4 {
-		t.Fatalf("server got req %+v, want env-123 / 4", gotReq)
+	if gotReq == nil || gotReq.EnvironmentId != envID || gotReq.SinceVersion != 0 {
+		t.Fatalf("server got req %+v, want %s / 0", gotReq, envID)
 	}
 }
 
@@ -99,10 +103,13 @@ func TestClientStartCancelWhileWaiting(t *testing.T) {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	c := New(url)
+	c, err := New(url, uuid.New().String())
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
 	done := make(chan error, 1)
 	go func() {
-		done <- c.Start(ctx, "env-123", 0)
+		done <- c.Start(ctx)
 	}()
 
 	select {
@@ -131,8 +138,11 @@ func TestClientStartServerError(t *testing.T) {
 		return connect.NewError(connect.CodeNotFound, "environment not found")
 	})
 
-	c := New(url)
-	err := c.Start(context.Background(), "env-missing", 0)
+	c, err := New(url, uuid.New().String())
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+	err = c.Start(context.Background())
 	var ce *connect.Error
 	if !errors.As(err, &ce) || ce.Code() != connect.CodeNotFound {
 		t.Fatalf("Start() error = %v, want connect.CodeNotFound", err)
@@ -143,9 +153,92 @@ func TestClientStartServerError(t *testing.T) {
 // error cleanly instead of panicking in a deferred stream.Close().
 func TestClientStartSubscribeErrorDoesNotPanic(t *testing.T) {
 	want := errors.New("dial failed")
-	c := &Client{service: failingServiceClient{err: want}}
-	if err := c.Start(context.Background(), "env-123", 0); !errors.Is(err, want) {
+	c := &Client{service: failingServiceClient{err: want}, envID: uuid.New().String(), store: newStore()}
+	if err := c.Start(context.Background()); !errors.Is(err, want) {
 		t.Fatalf("Start() = %v, want %v", err, want)
+	}
+}
+
+// New rejects an invalid environment ID UUID.
+func TestNewRejectsInvalidEnvID(t *testing.T) {
+	if _, err := New("http://localhost:8080", "not-a-uuid"); err == nil {
+		t.Fatal("New(invalid envID) = nil error, want error")
+	}
+}
+
+// Ready blocks until the first snapshot arrives, then unblocks all waiters, and
+// a subsequent Start resumes from the last applied version.
+func TestClientReadyAndResumeVersion(t *testing.T) {
+	envID := uuid.New().String()
+	flagID, ruleID := uuid.New(), uuid.New()
+	var gotVersions []int64
+	allowFirstSend := make(chan struct{})
+
+	url := startFakeServer(t, func(ctx context.Context, req *sdkv1.SubscribeRequest, stream sdkv1connect.SdkServiceSubscribeServerStream) error {
+		gotVersions = append(gotVersions, req.SinceVersion)
+		if req.SinceVersion == 0 {
+			<-allowFirstSend
+			if err := stream.Send(&sdkv1.SubscribeResponse{
+				Data: &sdkv1.SubscribeResponse_Snapshot{
+					Snapshot: sampleSnapshot(3, "prod", "checkout", flagID, ruleID, true),
+				},
+			}); err != nil {
+				return err
+			}
+			// Send a follow-up change log advancing to version 4, then close.
+			return stream.Send(&sdkv1.SubscribeResponse{
+				Data: &sdkv1.SubscribeResponse_ChangeLogs{
+					ChangeLogs: batch(entry(4, &sdkv1.SettingUpdated{FlagKey: "checkout", Enabled: false})),
+				},
+			})
+		}
+		// Second Start (reconnect) receives an environment-deleted event.
+		return stream.Send(&sdkv1.SubscribeResponse{
+			Data: &sdkv1.SubscribeResponse_ChangeLogs{
+				ChangeLogs: batch(entry(5, &sdkv1.EnvironmentDeleted{})),
+			},
+		})
+	})
+
+	c, err := New(url, envID)
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+
+	// Ready must not be closed before the first snapshot.
+	select {
+	case <-c.Ready():
+		t.Fatal("Ready() closed before first snapshot")
+	default:
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- c.Start(context.Background()) }()
+
+	close(allowFirstSend)
+
+	select {
+	case <-c.Ready():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Ready()")
+	}
+
+	if err := <-done; err != nil {
+		t.Fatalf("first Start() = %v, want nil", err)
+	}
+
+	// Verify the live change log (version 4) took effect.
+	on, reason, err := c.Evaluate("checkout", map[string][]any{"user_key": {"u1"}}, true)
+	if err != nil || on || reason != evaluator.MasterSwitchReason {
+		t.Fatalf("Evaluate() = (%v, %q, %v), want (false, %q, nil)", on, reason, err, evaluator.MasterSwitchReason)
+	}
+
+	// Second Start should automatically send SinceVersion=4 and surface ErrEnvironmentDeleted.
+	if err := c.Start(context.Background()); !errors.Is(err, ErrEnvironmentDeleted) {
+		t.Fatalf("second Start() = %v, want ErrEnvironmentDeleted", err)
+	}
+	if len(gotVersions) != 2 || gotVersions[0] != 0 || gotVersions[1] != 4 {
+		t.Fatalf("SinceVersion sequence = %v, want [0 4]", gotVersions)
 	}
 }
 

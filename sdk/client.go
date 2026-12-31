@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"time"
+	"uuid"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -35,12 +36,17 @@ var (
 // Connect stream.
 type Client struct {
 	service sdkv1connect.SdkServiceClient
+	envID   string
 	store   *store
 }
 
-// New returns a Client configured to connect to the SDK server at baseURL over
-// HTTP/1.1 or HTTP/2 with keepalive pings.
-func New(baseURL string) *Client {
+// New returns a Client configured to subscribe to envID on the SDK server at
+// baseURL over HTTP/1.1 or HTTP/2 with keepalive pings. It returns an error if
+// envID is not a valid UUID.
+func New(baseURL string, envID string) (*Client, error) {
+	if _, err := uuid.Parse(envID); err != nil {
+		return nil, err
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	p := new(http.Protocols)
 	p.SetHTTP1(true)
@@ -59,15 +65,16 @@ func New(baseURL string) *Client {
 	connectClient := connect.NewClient(connectTransport)
 	service := sdkv1connect.NewSdkServiceClient(connectClient)
 
-	return &Client{service, newStore()}
+	return &Client{service, envID, newStore()}, nil
 }
 
-// Start subscribes to envID starting from sinceVersion and reads updates until
-// ctx is canceled, the server closes the stream cleanly, or an error occurs.
-func (c *Client) Start(ctx context.Context, envID string, sinceVersion int64) error {
+// Start subscribes to the client's environment from its last synced version
+// and applies updates until ctx is canceled, the server closes the stream
+// cleanly, or an error occurs.
+func (c *Client) Start(ctx context.Context) error {
 	stream, err := c.service.Subscribe(ctx, &sdkv1.SubscribeRequest{
-		EnvironmentId: envID,
-		SinceVersion:  sinceVersion,
+		EnvironmentId: c.envID,
+		SinceVersion:  c.store.currentVersion(),
 	})
 	if err != nil {
 		return err
@@ -95,6 +102,12 @@ func (c *Client) Start(ctx context.Context, envID string, sinceVersion int64) er
 			return err
 		}
 	}
+}
+
+// Ready returns a channel that is closed once the client has applied its first
+// snapshot or change log and is ready to evaluate flags.
+func (c *Client) Ready() <-chan struct{} {
+	return c.store.readyCh
 }
 
 // Evaluate evaluates flagKey against attributes using the locally synced flag

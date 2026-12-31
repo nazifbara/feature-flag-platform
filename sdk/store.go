@@ -31,6 +31,7 @@ type flagConfigs = map[string]evaluator.FlagConfig
 // store holds the SDK's local flag configurations, environment name, and
 // synced version in memory for concurrent evaluation.
 type store struct {
+	readyCh         chan struct{}
 	ready           bool
 	environmentName string
 	version         int64
@@ -41,9 +42,19 @@ type store struct {
 // newStore returns an empty store ready for concurrent use.
 func newStore() *store {
 	return &store{
+		readyCh:     make(chan struct{}),
 		flagConfigs: make(flagConfigs),
 		rwmux:       sync.RWMutex{},
 	}
+}
+
+// currentVersion returns the last applied environment version under the read
+// lock, or 0 before the first sync.
+func (s *store) currentVersion() (version int64) {
+	s.rwmux.RLock()
+	version = s.version
+	s.rwmux.RUnlock()
+	return version
 }
 
 // get looks up flagKey under the read lock, returning ErrNotReady before the
@@ -105,7 +116,10 @@ func (s *store) applySnapshot(snapshot *sdkv1.Snapshot) error {
 	s.version = snapshot.Version
 	s.environmentName = snapshot.EnvironmentName
 	s.flagConfigs = next
-	s.ready = true
+	if !s.ready {
+		s.ready = true
+		close(s.readyCh)
+	}
 	s.rwmux.Unlock()
 	return nil
 }
@@ -143,7 +157,10 @@ func (s *store) applyChangeLogs(changeLogs *sdkv1.ChangeLogs) error {
 	s.rwmux.Lock()
 	s.flagConfigs = next
 	s.version = version
-	s.ready = true
+	if !s.ready {
+		s.ready = true
+		close(s.readyCh)
+	}
 	s.rwmux.Unlock()
 	return nil
 }
