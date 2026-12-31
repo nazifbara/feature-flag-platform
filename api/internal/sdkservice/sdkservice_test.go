@@ -348,6 +348,7 @@ func TestDBToProtoSnapshot(t *testing.T) {
 			FlagSettings: map[string]struct {
 				ID          uuid.UUID `json:"id"`
 				Salt        string    `json:"salt"`
+				Archived    bool      `json:"archived"`
 				Enabled     bool      `json:"enabled"`
 				Fallthrough float32   `json:"fallthrough"`
 				Rules       []struct {
@@ -359,6 +360,7 @@ func TestDBToProtoSnapshot(t *testing.T) {
 				"checkout": {
 					ID:          flagID,
 					Salt:        "salt-1",
+					Archived:    true,
 					Enabled:     true,
 					Fallthrough: 0.5,
 					Rules: []struct {
@@ -385,6 +387,7 @@ func TestDBToProtoSnapshot(t *testing.T) {
 				"checkout": {
 					Id:          flagID.String(),
 					Salt:        "salt-1",
+					Archived:    true,
 					Enabled:     true,
 					Fallthrough: 0.5,
 					Rules: []*sdkv1.Rule{
@@ -420,6 +423,7 @@ func TestDBToProtoSnapshot(t *testing.T) {
 			FlagSettings: map[string]struct {
 				ID          uuid.UUID `json:"id"`
 				Salt        string    `json:"salt"`
+				Archived    bool      `json:"archived"`
 				Enabled     bool      `json:"enabled"`
 				Fallthrough float32   `json:"fallthrough"`
 				Rules       []struct {

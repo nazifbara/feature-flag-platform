@@ -167,7 +167,7 @@ func changeLogsToProto(changeLogsDB []database.ChangeLog) (*sdkv1.ChangeLogs, er
 					Key:         l.FlagNewKey.String,
 					Salt:        l.FlagSalt.String,
 					Enabled:     l.Enabled.Bool,
-					Fallthrough: l.Fallthrough.Float64,
+					Fallthrough: float32(l.Fallthrough.Float64),
 				},
 			}
 		case "flag-updated":
@@ -291,6 +291,7 @@ func dbToProtoSnapshot(snapshotDB store.EnvSnapshot) (*sdkv1.Snapshot, error) {
 		result.Data[key] = &sdkv1.FlagSetting{
 			Id:          value.ID.String(),
 			Salt:        value.Salt,
+			Archived:    value.Archived,
 			Fallthrough: value.Fallthrough,
 			Enabled:     value.Enabled,
 			Rules:       rules,

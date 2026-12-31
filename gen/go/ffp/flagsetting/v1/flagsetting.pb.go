@@ -201,7 +201,7 @@ type Rule struct {
 	FlagSettingId string                 `protobuf:"bytes,2,opt,name=flag_setting_id,json=flagSettingId,proto3" json:"flag_setting_id,omitempty"`
 	Position      int32                  `protobuf:"varint,3,opt,name=position,proto3" json:"position,omitempty"`
 	Name          string                 `protobuf:"bytes,8,opt,name=name,proto3" json:"name,omitempty"`
-	Serve         float64                `protobuf:"fixed64,4,opt,name=serve,proto3" json:"serve,omitempty"`
+	Serve         float32                `protobuf:"fixed32,4,opt,name=serve,proto3" json:"serve,omitempty"`
 	Clauses       []*Clause              `protobuf:"bytes,5,rep,name=clauses,proto3" json:"clauses,omitempty"`
 	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
@@ -267,7 +267,7 @@ func (x *Rule) GetName() string {
 	return ""
 }
 
-func (x *Rule) GetServe() float64 {
+func (x *Rule) GetServe() float32 {
 	if x != nil {
 		return x.Serve
 	}
@@ -1278,7 +1278,7 @@ const file_ffp_flagsetting_v1_flagsetting_proto_rawDesc = "" +
 	"\x0fflag_setting_id\x18\x02 \x01(\tR\rflagSettingId\x12\x1a\n" +
 	"\bposition\x18\x03 \x01(\x05R\bposition\x12\x12\n" +
 	"\x04name\x18\b \x01(\tR\x04name\x12\x14\n" +
-	"\x05serve\x18\x04 \x01(\x01R\x05serve\x124\n" +
+	"\x05serve\x18\x04 \x01(\x02R\x05serve\x124\n" +
 	"\aclauses\x18\x05 \x03(\v2\x1a.ffp.flagsetting.v1.ClauseR\aclauses\x129\n" +
 	"\n" +
 	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +

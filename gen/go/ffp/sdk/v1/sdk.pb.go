@@ -148,6 +148,7 @@ type FlagSetting struct {
 	Enabled       bool                   `protobuf:"varint,3,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	Fallthrough   float32                `protobuf:"fixed32,4,opt,name=fallthrough,proto3" json:"fallthrough,omitempty"`
 	Rules         []*Rule                `protobuf:"bytes,5,rep,name=rules,proto3" json:"rules,omitempty"`
+	Archived      bool                   `protobuf:"varint,6,opt,name=archived,proto3" json:"archived,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -217,6 +218,13 @@ func (x *FlagSetting) GetRules() []*Rule {
 	return nil
 }
 
+func (x *FlagSetting) GetArchived() bool {
+	if x != nil {
+		return x.Archived
+	}
+	return false
+}
+
 type EnvironmentDeleted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -259,7 +267,7 @@ type FlagCreated struct {
 	Key           string                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
 	Salt          string                 `protobuf:"bytes,3,opt,name=salt,proto3" json:"salt,omitempty"`
 	Enabled       bool                   `protobuf:"varint,4,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Fallthrough   float64                `protobuf:"fixed64,5,opt,name=fallthrough,proto3" json:"fallthrough,omitempty"`
+	Fallthrough   float32                `protobuf:"fixed32,5,opt,name=fallthrough,proto3" json:"fallthrough,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -322,7 +330,7 @@ func (x *FlagCreated) GetEnabled() bool {
 	return false
 }
 
-func (x *FlagCreated) GetFallthrough() float64 {
+func (x *FlagCreated) GetFallthrough() float32 {
 	if x != nil {
 		return x.Fallthrough
 	}
@@ -1275,20 +1283,21 @@ const file_ffp_sdk_v1_sdk_proto_rawDesc = "" +
 	"\x04Rule\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05serve\x18\x02 \x01(\x02R\x05serve\x124\n" +
-	"\aclauses\x18\x03 \x03(\v2\x1a.ffp.flagsetting.v1.ClauseR\aclauses\"\x95\x01\n" +
+	"\aclauses\x18\x03 \x03(\v2\x1a.ffp.flagsetting.v1.ClauseR\aclauses\"\xb1\x01\n" +
 	"\vFlagSetting\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04salt\x18\x02 \x01(\tR\x04salt\x12\x18\n" +
 	"\aenabled\x18\x03 \x01(\bR\aenabled\x12 \n" +
 	"\vfallthrough\x18\x04 \x01(\x02R\vfallthrough\x12&\n" +
-	"\x05rules\x18\x05 \x03(\v2\x10.ffp.sdk.v1.RuleR\x05rules\"\x14\n" +
+	"\x05rules\x18\x05 \x03(\v2\x10.ffp.sdk.v1.RuleR\x05rules\x12\x1a\n" +
+	"\barchived\x18\x06 \x01(\bR\barchived\"\x14\n" +
 	"\x12EnvironmentDeleted\"\x7f\n" +
 	"\vFlagCreated\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\tR\x03key\x12\x12\n" +
 	"\x04salt\x18\x03 \x01(\tR\x04salt\x12\x18\n" +
 	"\aenabled\x18\x04 \x01(\bR\aenabled\x12 \n" +
-	"\vfallthrough\x18\x05 \x01(\x01R\vfallthrough\"?\n" +
+	"\vfallthrough\x18\x05 \x01(\x02R\vfallthrough\"?\n" +
 	"\vFlagUpdated\x12\x17\n" +
 	"\aold_key\x18\x01 \x01(\tR\x06oldKey\x12\x17\n" +
 	"\anew_key\x18\x02 \x01(\tR\x06newKey\"\x1f\n" +

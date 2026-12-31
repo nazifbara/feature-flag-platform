@@ -1274,7 +1274,7 @@ func TestRuleToProtoReadsStoredRules(t *testing.T) {
 		FlagSettingId: f.setting.ID.String(),
 		Position:      rule.Position,
 		Name:          "rule",
-		Serve:         float64(float32(0.3)),
+		Serve:         0.3,
 		Clauses:       clauses,
 		CreatedAt:     timestamppb.New(rule.CreatedAt),
 		UpdatedAt:     timestamppb.New(rule.UpdatedAt),
@@ -1380,7 +1380,7 @@ func TestCreateRule(t *testing.T) {
 
 		stored := readRule(t, db, got.Id)
 		if stored.settingID != got.FlagSettingId || stored.name != got.Name || stored.position != got.Position ||
-			float64(stored.serve) != got.Serve || !stored.created.Equal(created) || !stored.updated.Equal(updated) {
+			stored.serve != got.Serve || !stored.created.Equal(created) || !stored.updated.Equal(updated) {
 			t.Errorf("stored rule = %+v, want the response's %v", stored, got)
 		}
 		storedClauses, err := ClausesFromJSON(stored.clauses)
@@ -1447,14 +1447,13 @@ func TestCreateRule(t *testing.T) {
 		}
 	})
 
-	// Every serve in [0, 1] is stored as sent. The response's double holds the
-	// request's float exactly, so it converts back to it.
+	// Every serve in [0, 1] is stored and returned as sent.
 	t.Run("keeps serve as sent", func(t *testing.T) {
 		for _, serve := range []float32{0, 0.1, 0.5, 1, math.SmallestNonzeroFloat32, math.Nextafter32(1, 0)} {
 			testutil.ResetDB(t, db)
 			f := mustSetUp(t, st, "new-checkout", "production")
 			got := mustCreateRule(t, client, &flagsettingv1.CreateRuleRequest{FlagSettingId: f.setting.ID.String(), Name: "rule", Serve: serve, Clauses: betaClauses()})
-			if float32(got.Serve) != serve || got.Serve != float64(serve) {
+			if got.Serve != serve {
 				t.Errorf("serve %v came back as %v", serve, got.Serve)
 			}
 			if s := readRule(t, db, got.Id); s.serve != serve {
@@ -1732,7 +1731,7 @@ func TestUpdateRule(t *testing.T) {
 			t.Errorf("updated_at = %v, want it after %v", updated, rule.UpdatedAt)
 		}
 		stored := readRule(t, db, got.Id)
-		if stored.name != got.Name || float64(stored.serve) != got.Serve || stored.position != got.Position || !stored.updated.Equal(got.UpdatedAt.AsTime()) {
+		if stored.name != got.Name || stored.serve != got.Serve || stored.position != got.Position || !stored.updated.Equal(got.UpdatedAt.AsTime()) {
 			t.Errorf("stored rule = %+v, want the response's %v", stored, got)
 		}
 		storedClauses, err := ClausesFromJSON(stored.clauses)
@@ -1765,7 +1764,7 @@ func TestUpdateRule(t *testing.T) {
 				logs := changeLogCount(t, db, "rule-updated")
 
 				got := mustUpdateRule(t, client, &flagsettingv1.UpdateRuleRequest{Id: rule.ID.String(), Name: "b", Serve: 0.75, Clauses: newClauses, UpdateMask: mask(tc.paths...)})
-				wantName, wantServe, wantClausesOf := "a", 0.25, betaClauses()
+				wantName, wantServe, wantClausesOf := "a", float32(0.25), betaClauses()
 				for _, p := range tc.paths {
 					switch p {
 					case "name":
@@ -1780,7 +1779,7 @@ func TestUpdateRule(t *testing.T) {
 					t.Errorf("name, serve = %q, %v, want %q, %v", got.Name, got.Serve, wantName, wantServe)
 				}
 				wantClauses(t, got.Clauses, wantClausesOf)
-				if s := readRule(t, db, got.Id); s.name != wantName || float64(s.serve) != wantServe {
+				if s := readRule(t, db, got.Id); s.name != wantName || s.serve != wantServe {
 					t.Errorf("stored name, serve = %q, %v, want %q, %v", s.name, s.serve, wantName, wantServe)
 				}
 
