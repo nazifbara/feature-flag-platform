@@ -67,6 +67,7 @@ func defaultSleep(ctx context.Context, delay time.Duration) {
 }
 
 func defaultRandFloat() float64 {
+	// #nosec G404 -- backoff jitter does not need cryptographic randomness
 	return rand.Float64()
 }
 
